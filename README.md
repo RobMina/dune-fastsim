@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.13)
+## Status (v0.0.14)
 
 | Piece | State |
 |---|---|
@@ -32,8 +32,8 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) up to 1 GeV (Moller/Bhabha, Seltzer-Berger, Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), Tsai bremsstrahlung above, positron annihilation in flight (v0.0.8), Klein-Nishina Compton, pair production (Geant4's total cross section below 30 GeV, v0.0.9), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
-| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | status check only |
-| `ldm` (bdnmc-dune, BdNMC's JAX port) | `ldm.chain`: BdNMC's port -> option B -> JAXTPC charge and light in one on-device chain, compared event by event with Geant4 (v0.0.13; needs JAX >= 0.11, below) |
+| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | status check; `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14, below) |
+| `ldm` (bdnmc-dune, BdNMC's JAX port) | `ldm.chain`: BdNMC's port -> option B -> JAXTPC charge and light in one on-device chain, compared event by event with Geant4 (v0.0.13) |
 | `container/dune-fastsim-jax.def` | stub, not built |
 
 ### Option A against Geant4
@@ -203,13 +203,41 @@ Cost on 4 CPU cores: generation 0.3 ms per event, option B 0.39 s, split plus ch
 1 h 27 min and 7.0 GB. A volume with more than `total_pad` deposits is truncated and the dropped energy reported: at
 `total_pad` 100,000, 6.7 GeV of 500 eta events was dropped.
 
-**JAX version.** The port needs JAX >= 0.11 (it locks 0.12.0.1, which needs Python >= 3.12). On 0.6.2 it does not
-finish one 65,536-trial block in 13 minutes. Option B, `charge.device` and JAXTPC (which declares `jax<0.7`) pass all
-their tests on 0.12.0.1. lumen 0.2 pins exactly 0.6.2, so `[jax]` stays at 0.6.2 until that is settled, and the chain
-runs in a separate Python 3.12 environment; its test skips below JAX 0.11. Two things changed for 0.12: `jax.experimental.disable_x64`
-is gone (`charge.jaxtpc_precision` uses `jax.enable_x64(False)`, and raises if neither exists), and those contexts are
-thread-local, while the port dispatches batches from a worker thread, so `ldm.chain.generator_precision` sets 64-bit
-mode globally for the generation step.
+**JAX version.** The port needs JAX >= 0.11 (it locks 0.12.0.1); on 0.6.2 it does not finish one 65,536-trial block
+in 13 minutes. Two things changed for 0.12: `jax.experimental.disable_x64` is gone (`charge.jaxtpc_precision` uses
+`jax.enable_x64(False)`, and raises if neither exists), and those contexts are thread-local, while the port dispatches
+batches from a worker thread, so `ldm.chain.generator_precision` sets 64-bit mode globally for the generation step.
+From v0.0.14 the whole package runs on 0.12.0.1 (below).
+
+### JAX 0.12 (v0.0.14)
+
+dune-fastsim now runs on JAX 0.12.0.1 and Python 3.12-3.13, the version BdNMC's port locks; before, `[jax]` was 0.6.2,
+the version lumen 0.2 pins exactly. JAXTPC (declares `jax<0.7`) and lumen 0.2, lumen-tpc and tallymap are installed
+without their dependencies. Their own test suites on 0.12.0.1, against 0.6.2 as the baseline (UVA, same pins; the
+GPU rows ran with the same three changes as a source patch, the CPU rows also through `light.compat` on lumen as
+released, with identical results):
+
+| | JAX 0.6.2 | JAX 0.12.0.1 |
+|---|---|---|
+| this package's suite (JAXTPC, option B, `charge.device`, the chain) | pass | 93 / 93 |
+| tallymap v0.8.0, full suite, CPU and RTX A6000 | pass | pass |
+| lumen v0.2.0 unit tier (CPU) | 814 / 815 | 813 / 815 with `light.compat` |
+| lumen slow unit tests, CPU photon-loop target | pass | pass with `light.compat` |
+| lumen physics tier, 7 files incl. the persistent cache (A6000) | 44 / 44 | 43 / 44 with `light.compat` |
+| lumen-tpc, incl. its 5 notebooks (A6000) | 51 / 51 | 51 / 51 |
+
+lumen uses three names JAX 0.12 removed from its public modules (`jax.core.is_concrete`,
+`jax.experimental.enable_x64`, `jax.interpreters.batching.BatchTracer`). `dunefastsim.light.compat` puts each back
+from its 0.12 equivalent (two from `jax._src`, JAX's private modules: a stopgap until lumen moves to public API);
+`import dunefastsim.light` applies it, so import it before lumen. The one failure common to both versions is a
+`TypeError` in `lumen/build/spec.py`. What differs on 0.12:
+
+- a placement-overlap count in `test_placement_check` (tallymap's kernel against `jax.vmap`) differs by 2 where the
+  test allows 1 (a point on a face rounds either side);
+- **JAX's persistent compilation cache does not hit on the GPU**: a new process compiles all of lumen's programs again
+  under different keys (on CPU it loads them and the outputs are bitwise those of a fresh compile). Nothing is shown
+  wrong, but the cache gives nothing: leave `JAX_COMPILATION_CACHE_DIR` unset where lumen runs on a GPU. lumen's own
+  decisions.md (7) keeps its pin until that check passes.
 
 ### Known issue: two ND-LAr layouts
 
@@ -219,16 +247,29 @@ JAXTPC's `config/dune_ndlar_config.yaml` puts 5 modules across x and 7 along the
 
 ## Install
 
-Python 3.11 to 3.13 (JAX 0.6.2 and lumen 0.2 have no 3.14 wheels).
+Python 3.12 or 3.13 (JAX 0.12.0.1 needs 3.12; lumen 0.2 has no 3.14 support).
 
 ```bash
-python3.11 -m venv .venv && .venv/bin/pip install -e '.[test,jax]'
+python3.12 -m venv .venv && .venv/bin/pip install -e '.[test,jax]'
 .venv/bin/python -m pytest -q
 .venv/bin/dunefastsim describe
 ```
 
-Extras: `[ldm]` (bdnmc-dune, also the GDML reader; `ldm.chain` also needs BdNMC's port, `pip install --no-deps 'git+https://github.com/RobMina/BdNMC.git@ef54a876477b022f0410dc79bc14527077de7cdf#subdirectory=gpu'`, and JAX >= 0.11), `[light]` (lumen-tpc and lumen 0.2; Linux, CUDA 12 for full
-detectors).
+Extras: `[ldm]` (bdnmc-dune, also the GDML reader; it brings BdNMC's JAX port from its `gpu-port` branch, and
+`ldm.chain` was validated at `ef54a87`: `pip install --no-deps 'git+https://github.com/RobMina/BdNMC.git@ef54a876477b022f0410dc79bc14527077de7cdf#subdirectory=gpu'`),
+`[transport]` (option B; install hep-simlib first).
+
+**Light** (lumen 0.2, lumen-tpc, tallymap; Linux, CUDA 12 for full detectors) is not an extra: lumen pins
+`jax==0.6.2`, so pip cannot resolve it with `[jax]`. Install it without dependencies at the pins in
+`dunefastsim.light` and run it through `light.compat` (above):
+
+```bash
+.venv/bin/pip install scipy pyyaml
+.venv/bin/pip install --no-deps \
+    "tallymap @ git+https://github.com/OmarAlterkait/tallymap.git@f8331df353d97c1f98cc67401b2fe2025c8071f7" \
+    "lumen @ git+https://github.com/OmarAlterkait/lumen.git@604f26e4896e3d68c1f75047e820d38918745ef7" \
+    "lumen-tpc @ git+https://github.com/OmarAlterkait/lumen-tpc.git@66032a0a71b4369f07661427f8d2fc4d2d81267d"
+```
 
 **JAXTPC** has no licence file yet, so it is not an extra and nothing of it is redistributed here. It supports only
 an editable install from a checkout:
@@ -236,7 +277,8 @@ an editable install from a checkout:
 ```bash
 git clone https://github.com/DeepLearnPhysics/JAXTPC.git "$JAXTPC_ROOT"
 git -C "$JAXTPC_ROOT" checkout 50ed555ec69adf1c5a7fdf67af81c544a751dd2e
-.venv/bin/pip install -e "$JAXTPC_ROOT"
+.venv/bin/pip install scipy matplotlib h5py hdf5plugin pyyaml pillow
+.venv/bin/pip install --no-deps -e "$JAXTPC_ROOT"   # it declares jax<0.7; it passes its tests on 0.12.0.1
 ```
 
 With `JAXTPC_ROOT` set, the tests also run JAXTPC's loader on a written step file and compare the generated volumes
@@ -266,7 +308,7 @@ src/dunefastsim/
   transport/  parametric.py (option A) emphysics.py cascade.py (option B) compare.py
   geometry/   ndlar.py
   charge/     JAXTPC adapter, device.py (on-device volume split), compare.py (B vs Geant4 through JAXTPC)
-  light/      lumen adapter
+  light/      lumen adapter, compat.py (lumen 0.2 on JAX 0.12)
   ldm/        bdnmc-dune adapter, chain.py (BdNMC port -> option B -> JAXTPC on the device)
   cli.py
 tests/        synthetic pytest (JAXTPC tests skip without JAXTPC_ROOT)

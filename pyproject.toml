@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dunefastsim"
-version = "0.0.13"
+version = "0.0.14"
 description = "JAX fast simulation of the DUNE Near Detector (ND-LAr charge and light) for light-dark-matter studies"
 license = "Apache-2.0"
-requires-python = ">=3.11,<3.14"  # lumen 0.2 and jax 0.6.2: Python <=3.13
+requires-python = ">=3.12,<3.14"  # jax 0.12.0.1: Python >= 3.12; lumen 0.2: <= 3.13
 dependencies = ["numpy", "h5py", "pyyaml"]
 
 [project.optional-dependencies]
-# JAX at the version lumen 0.2 pins exactly (JAXTPC accepts >=0.4,<0.7). GPU: jax[cuda12]==0.6.2.
-jax = ["jax==0.6.2"]
-# Light: lumen-tpc (DUNE ND-LAr recipe) pulls lumen v0.2.0 from git. Linux only (CUDA 12, or g++ with OpenMP).
-light = ["lumen-tpc @ git+https://github.com/OmarAlterkait/lumen-tpc.git@66032a0a71b4369f07661427f8d2fc4d2d81267d"]
+# JAX at the version BdNMC's port locks. GPU: jax[cuda12]==0.12.0.1. JAXTPC (declares <0.7) and lumen 0.2 (pins 0.6.2)
+# are installed without their dependencies and pass their tests on it (lumen through dunefastsim.light.compat; README).
+jax = ["jax==0.12.0.1"]
+# Light (lumen-tpc, lumen 0.2, tallymap) is NOT an extra: lumen pins jax==0.6.2, so pip cannot resolve it with [jax].
+# Install the three from git with --no-deps at dunefastsim.light's pins (README).
 # LDM events and the edep-sim job: bdnmc-dune (also gives the GDML reader used by dunefastsim.geometry).
 ldm = ["bdnmc-dune @ git+https://github.com/RobMina/bdnmc-dune.git@165be9ebd7cd8a6dbb1038e7ed3c62ea36235955"]
 # Option B transport: hep-simkernels (Geant4-matched e+- kernels; needs hep-simlib installed first, same pins as
@@ -23,7 +24,7 @@ transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b586835
              "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@2c3f0d4e74d31e79f72e37a346d561b306443db5"]
 test = ["pytest"]
 # Charge (JAXTPC) is NOT an extra: it has no licence yet and only supports an editable install from a checkout.
-# Clone it at dunefastsim.charge.JAXTPC_PIN, `pip install -e` it, and set JAXTPC_ROOT (see README).
+# Clone it at dunefastsim.charge.JAXTPC_PIN, `pip install --no-deps -e` it (it declares jax<0.7) and set JAXTPC_ROOT.
 
 [project.scripts]
 dunefastsim = "dunefastsim.cli:main"

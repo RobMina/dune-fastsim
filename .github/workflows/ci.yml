@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: JAXTPC at its pin (checkout only, not redistributed)
         run: |
           git clone -q https://github.com/DeepLearnPhysics/JAXTPC.git "$RUNNER_TEMP/JAXTPC"
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install hep-simlib first, then the transport extra (hep-simkernels requires hep-simlib by name)
         run: |
           python -m pip install -U pip
