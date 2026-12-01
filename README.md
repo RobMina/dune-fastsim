@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.15)
+## Status (v0.0.16)
 
 | Piece | State |
 |---|---|
@@ -32,7 +32,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) up to 1 GeV (Moller/Bhabha, Seltzer-Berger, Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), Tsai bremsstrahlung above, positron annihilation in flight (v0.0.8), Klein-Nishina Compton, pair production (Geant4's total cross section below 30 GeV, v0.0.9), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
-| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward; below) |
+| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16; below) |
 | `ldm` (bdnmc-dune, BdNMC's JAX port) | `ldm.chain`: BdNMC's port -> option B -> JAXTPC charge and light in one on-device chain, compared event by event with Geant4 (v0.0.13) |
 | `container/dune-fastsim-jax.def` | stub, not built |
 
@@ -279,6 +279,35 @@ Cost on 4 CPU cores: 1.5-1.7 s per event per side at 2^16 photons (0.1 s at 2^12
 event's total is 0.63 % at 2^16 and falls as 1/sqrt(samples)), plus a 25 s first compile; 500 events in 29 min and
 3.6 GB.
 
+### Light gradients (v0.0.16)
+
+Decision 6 (a) asks for gradients in the detector and response parameters with the deposits held fixed. On lumen-tpc's
+`dune_ndlar` those are lumen's 17 parameters: 10 of liquid argon (scintillation yields and components, time constants,
+absorption and Rayleigh lengths, refractive index) and 7 of the ArCLight sensors (efficiency, QE, gain, timing, dark
+rate); the conversion carries no surface or other material values. `python -m dunefastsim.light.gradcheck steps.h5
+--detector dune_ndlar.lumen --config ndlar.yaml --out grad.json` takes, on one event, d(total expected
+photoelectrons)/d(scale of a key) with `jax.jvp`, compares it with central finite differences at the same seed with
+the random choices held (`reference`, lumen's own check), and then takes one `jax.grad` over all the scales.
+
+Geant4 mid-module event 0 (975 MeV in the active argon), 2^16 photons, 4 seeds, ArCLight efficiency at 0.847 (its
+nominal 1 is the top of its range, so the check sits below it), 11,155 photoelectrons:
+
+| key (lumen's method) | d(pe)/d(scale), mean +- s.e. over 4 seeds | finite difference at h = 1/128, worst seed |
+|---|---|---|
+| LAr SCINTILLATIONYIELD (reweight) | 11138 +- 12 | 1e-5 |
+| LAr ABSLENGTH (reweight) | 292.5 +- 0.8 | 3e-4 |
+| LAr RAYLEIGH (reweight) | 500 +- 93 | 6e-3 |
+| ArCLight efficiency (after tracking) | 13149 +- 15 | 1e-5 |
+| ArCLight QE (after tracking) | 11138 +- 12 | 3e-6 |
+
+`jax.grad` over the five scales equals the five forward derivatives to 4e-7. The Rayleigh derivative is right for
+each seed (the finite differences converge to it as h shrinks) but noisy: 37 % from seed to seed against 0.5 % for
+the absorption length, and at h = 1/8 or 1/16 a finite difference can be far off (lumen reweights every Rayleigh
+scatter of a photon, so the weights spread). Fitting it will need many more photons or events than the others.
+`materials/LAr/RINDEX` has no derivative in lumen 0.2 (`GradientNotAvailable`), so `jax.grad` over a whole `Params`
+refuses; take it over scale factors or the keys wanted. Cost on 4 CPU cores: a forward derivative 1.2 s and a
+reverse pass over the five 1.2 s after compiling (4-30 s per new function), 1.6 GB; the default run 4 min.
+
 ### Known issue: two ND-LAr layouts
 
 JAXTPC's `config/dune_ndlar_config.yaml` puts 5 modules across x and 7 along the beam (z). DUNE's ND hall geometry
@@ -348,7 +377,7 @@ src/dunefastsim/
   transport/  parametric.py (option A) emphysics.py cascade.py (option B) compare.py
   geometry/   ndlar.py
   charge/     JAXTPC adapter, device.py (on-device volume split), compare.py (B vs Geant4 through JAXTPC)
-  light/      lumen adapter, compat.py (lumen 0.2 on JAX 0.12), steps.py (deposits -> lumen), compare.py (B vs Geant4)
+  light/      lumen adapter, compat.py (lumen 0.2 on JAX 0.12), steps.py (deposits -> lumen), compare.py (B vs Geant4), gradcheck.py
   ldm/        bdnmc-dune adapter, chain.py (BdNMC port -> option B -> JAXTPC on the device)
   cli.py
 tests/        synthetic pytest (JAXTPC tests skip without JAXTPC_ROOT)
