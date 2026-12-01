@@ -234,10 +234,13 @@ from its 0.12 equivalent (two from `jax._src`, JAX's private modules: a stopgap 
 
 - a placement-overlap count in `test_placement_check` (tallymap's kernel against `jax.vmap`) differs by 2 where the
   test allows 1 (a point on a face rounds either side);
-- **JAX's persistent compilation cache does not hit on the GPU**: a new process compiles all of lumen's programs again
-  under different keys (on CPU it loads them and the outputs are bitwise those of a fresh compile). Nothing is shown
-  wrong, but the cache gives nothing: leave `JAX_COMPILATION_CACHE_DIR` unset where lumen runs on a GPU. lumen's own
-  decisions.md (7) keeps its pin until that check passes.
+- **JAX's persistent compilation cache misses intermittently on the GPU** (lumen's cache test fails under pytest). It
+  is JAX's, not lumen's: from 0.12 every cache key includes the GPU topology fingerprint, which includes the PCIe
+  bandwidth XLA reads at start-up (`GpuDeviceInfoProto.pcie_bandwidth`): 4 GiB/s when an idle A6000's link is in its
+  power-saving state, 32 GiB/s otherwise. A process that starts at the other link speed gets new keys for every
+  program and compiles them again. Nothing else in the key changes, and programs loaded from the cache are bitwise
+  those of a fresh compile (on CPU and on the A6000), so the cache is safe; a miss only costs compile time. lumen's
+  decisions.md (7) keeps its pin until its cache test passes.
 
 ### Known issue: two ND-LAr layouts
 

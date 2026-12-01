@@ -12,9 +12,12 @@ Two of the three come from ``jax._src``, JAX's private modules: this is a stopga
 Where JAX still has a name it is left alone, so on 0.6.2 :func:`apply` changes nothing.
 
 With it, lumen v0.2.0's tests on JAX 0.12.0.1 give what they give on 0.6.2 on CPU and on an RTX A6000, except two
-(UVA jobs 23597629, 23598543): one placement-overlap count off by 2 where the test allows 1 (CPU), and JAX's
-persistent compilation cache, which on the GPU never hits (a new process recompiles every program). Keep
-``JAX_COMPILATION_CACHE_DIR`` unset where lumen runs on a GPU.
+(UVA jobs 23597629, 23598543): one placement-overlap count off by 2 where the test allows 1 (CPU), and the persistent
+compilation cache test on the GPU, which misses intermittently. The miss is JAX's, not lumen's: JAX 0.12 puts the GPU
+topology fingerprint into every cache key, and that fingerprint includes the PCIe bandwidth XLA reads at start-up
+(``GpuDeviceInfoProto.pcie_bandwidth``: 4 GiB/s on an idle A6000's power-saving link, 32 GiB/s otherwise; jobs
+23672704-23673010). A process that starts at the other link speed recompiles everything; programs loaded from the
+cache are bitwise those of a fresh compile, so the cache is safe to use, it only costs compile time when it misses.
 
 ``import dunefastsim.light`` applies it. As a pytest plugin (``-p dunefastsim.light.compat``) it applies it before a
 test suite imports lumen; a ``sitecustomize`` that calls :func:`apply` also covers lumen's subprocesses.
