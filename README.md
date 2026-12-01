@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.14)
+## Status (v0.0.15)
 
 | Piece | State |
 |---|---|
@@ -32,7 +32,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) up to 1 GeV (Moller/Bhabha, Seltzer-Berger, Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), Tsai bremsstrahlung above, positron annihilation in flight (v0.0.8), Klein-Nishina Compton, pair production (Geant4's total cross section below 30 GeV, v0.0.9), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
-| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | status check; `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14, below) |
+| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward; below) |
 | `ldm` (bdnmc-dune, BdNMC's JAX port) | `ldm.chain`: BdNMC's port -> option B -> JAXTPC charge and light in one on-device chain, compared event by event with Geant4 (v0.0.13) |
 | `container/dune-fastsim-jax.def` | stub, not built |
 
@@ -242,6 +242,43 @@ from its 0.12 equivalent (two from `jax._src`, JAX's private modules: a stopgap 
   those of a fresh compile (on CPU and on the A6000), so the cache is safe; a miss only costs compile time. lumen's
   decisions.md (7) keeps its pin until its cache test passes.
 
+### Light through lumen (v0.0.15, phase 6 forward)
+
+`dunefastsim.light.steps` turns deposits (Geant4's step record or option B's, detector frame) into lumen's
+`ScintillationSteps` on lumen-tpc's `dune_ndlar`: each deposit becomes a chord `mid -+ dir dx / 2` in lumen's world
+frame. lumen-tpc converts ND-LAr from the TDR GDML v1.0.3, whose 70 active boxes sit exactly where DUNE's v2026.03.06
+hall GDML puts them (centres and half-sizes equal to 0.0 mm), and its 1400 ArCLight tiles are centred on the same
+point, so one offset, (0, -0.668713, 6.657559) m, maps the detector frame to lumen's. Every event is padded to one row
+count with lumen's zero-energy padding steps, so one compiled `lumen.simulate` serves all of them.
+
+`python -m dunefastsim.light.compare steps.h5 --detector dune_ndlar.lumen --config ndlar.yaml --out light.json` runs
+each Geant4 event and option B's shower of the same electron through lumen, keeping deposits inside the config's
+active boxes on both sides, at the same sample count and seed. On the 500 mid-module 1 GeV electrons, 2^16 Monte
+Carlo photons per event:
+
+| | Geant4 | option B | B / Geant4 |
+|---|---|---|---|
+| active energy / kinetic energy | 0.958 | 0.960 | 1.002 |
+| expected arrivals at the tiles per active MeV | 7162 +- 2 | 7135 +- 2 | 0.996 |
+| per event, 10 / 50 / 90 % | 6588 / 7118 / 7847 | 6581 / 7063 / 7748 | 0.891 / 0.997 / 1.110 |
+| median arrival-weighted time | 1233 ns | 1232 ns | |
+| median tiles lit | 102 | 103 | |
+
+Summed over the events the two tile patterns agree to a cosine of 0.9997; over the 73 bright tiles option B's share
+is 0.90 / 1.00 / 1.11 of Geant4's (10 / 50 / 90 %). The per-event spread is shower-to-shower (the two sides are
+independent showers), the 0.4 % in the total is beyond the Monte Carlo error (0.04 %). Arrivals are before the sensor
+model (the tiles' PDE). lumen's light is the material's yield times the deposited energy (Birks off, no drift field):
+it tests where option B puts energy, not the light yield; JAXTPC's recombination-corrected photons as lumen's source
+are next.
+
+**Speed "exact".** lumen's default speed builds a clearance grid for its diffusion jump (a shortcut through many
+Rayleigh scatters); on ND-LAr that build did not finish in 2 h on CPU, and the jump can only act in volumes about
+2 x 4 Rayleigh lengths across, not in the 0.47 m-wide TPCs. `light.compare` runs at `speed="exact"`.
+
+Cost on 4 CPU cores: 1.5-1.7 s per event per side at 2^16 photons (0.1 s at 2^12, 4.3 s at 2^18; the error on an
+event's total is 0.63 % at 2^16 and falls as 1/sqrt(samples)), plus a 25 s first compile; 500 events in 29 min and
+3.6 GB.
+
 ### Known issue: two ND-LAr layouts
 
 JAXTPC's `config/dune_ndlar_config.yaml` puts 5 modules across x and 7 along the beam (z). DUNE's ND hall geometry
@@ -311,7 +348,7 @@ src/dunefastsim/
   transport/  parametric.py (option A) emphysics.py cascade.py (option B) compare.py
   geometry/   ndlar.py
   charge/     JAXTPC adapter, device.py (on-device volume split), compare.py (B vs Geant4 through JAXTPC)
-  light/      lumen adapter, compat.py (lumen 0.2 on JAX 0.12)
+  light/      lumen adapter, compat.py (lumen 0.2 on JAX 0.12), steps.py (deposits -> lumen), compare.py (B vs Geant4)
   ldm/        bdnmc-dune adapter, chain.py (BdNMC port -> option B -> JAXTPC on the device)
   cli.py
 tests/        synthetic pytest (JAXTPC tests skip without JAXTPC_ROOT)

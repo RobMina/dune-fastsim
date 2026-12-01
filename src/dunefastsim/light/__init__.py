@@ -3,8 +3,9 @@
 Installed from git without their dependencies (lumen pins ``jax==0.6.2``; dune-fastsim runs on 0.12.0.1, see README),
 on Linux (CUDA 12 for full detectors). Importing this module applies :mod:`dunefastsim.light.compat`, which lets lumen
 run on JAX 0.12: import it before lumen. lumen-tpc's ``dune_ndlar`` recipe
-converts ND-LAr from the TDR production GDML (2x2_sim v1.0.3) with 1400 ArCLight tiles; its frame differs from
-DUNE's v2026.03.06 hall geometry used for charge until the plan's phase 5 maps them.
+converts ND-LAr from the TDR production GDML (2x2_sim v1.0.3) with 1400 ArCLight tiles. Its 70 active boxes sit
+exactly where DUNE's v2026.03.06 hall geometry (used for charge) puts them, so the detector frame maps to lumen's
+world by one offset (:mod:`dunefastsim.light.steps`, which turns deposits into lumen's ``ScintillationSteps``).
 """
 
 from __future__ import annotations
