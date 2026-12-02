@@ -90,15 +90,19 @@ def segments(pos_mm, dirn, dx_mm, t_ns, de_mev, mask=None, n_pad: int | None = N
 def light_simulator(config_yaml, total_pad: int):
     """A JAXTPC DetectorSimulator for :func:`jaxtpc_photon_fn` (charge and light only, no readout run).
 
-    A pixel detector forces JAXTPC's track hits on, with a hit chunk of 5000 deposits that ``total_pad`` must be a
-    multiple of; the light path never runs the hits, so the chunk is set to ``total_pad`` and any size works.
+    JAXTPC wants ``total_pad`` a multiple of its response chunk and, as a pixel detector forces its track hits on, of
+    its hit chunk (5000). The light path runs neither, so both are set to divide ``total_pad``: the hit chunk to
+    ``total_pad``, the response chunk to ``total_pad`` halved while above 50,000 and even (``make_simulator``'s cap).
     """
     from dunefastsim import charge as ch
 
     ch._tools()
     from tools.config import create_track_hits_config
 
-    return ch.make_simulator(config_yaml, total_pad=total_pad,
+    rc = int(total_pad)
+    while rc > 50_000 and rc % 2 == 0:
+        rc //= 2
+    return ch.make_simulator(config_yaml, total_pad=total_pad, response_chunk_size=rc,
                              track_config=create_track_hits_config(hits_chunk_size=int(total_pad)))
 
 
@@ -152,11 +156,12 @@ def nominal_yield(params, material: str = MATERIAL) -> float:
     return float(np.asarray(params[f"materials/{material}/SCINTILLATIONYIELD"]))
 
 
-def source(params, seg: dict, material: str = MATERIAL):
-    """lumen's ScintillationSteps of ``material`` over the step fields ``seg`` (``segments``)."""
+def source(params, seg: dict, material: str = MATERIAL, label=None):
+    """lumen's ScintillationSteps of ``material`` over the step fields ``seg`` (``segments``); ``label`` (int, per
+    row) is each step's event for ``lumen.simulate(..., events=E)``."""  # noqa: D205
     from lumen.sources.steps import ScintillationSteps
 
-    return ScintillationSteps.of(params, material, **seg)
+    return ScintillationSteps.of(params, material, **seg, **({} if label is None else {"label": label}))
 
 
 def from_step_record(sd: dict):

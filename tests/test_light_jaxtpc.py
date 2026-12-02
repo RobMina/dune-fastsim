@@ -76,3 +76,10 @@ def test_pad_deposits_shapes_and_mask():
     np.testing.assert_allclose(np.linalg.norm(dd, axis=1), 1.0)
     with pytest.raises(ValueError):
         S.pad_deposits(2, pos, d, [1, 2, 3], [0, 0, 0], [1, 1, 1])
+
+
+def test_light_simulator_any_pad(setup):
+    """A power-of-two total_pad above JAXTPC's 50,000 response cap and not a multiple of its 5000 hit chunk."""
+    with ch.jaxtpc_precision():
+        sim = S.light_simulator(str(ch.ndlar_template()), 1 << 16)
+    assert sim.config.total_pad == 1 << 16

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dunefastsim"
-version = "0.0.17"
+version = "0.0.18"
 description = "JAX fast simulation of the DUNE Near Detector (ND-LAr charge and light) for light-dark-matter studies"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.14"  # jax 0.12.0.1: Python >= 3.12; lumen 0.2: <= 3.13
