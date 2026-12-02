@@ -8,8 +8,13 @@ seed. Every event is padded to one row count, so lumen compiles once per side sh
 and in total, the active energy, the expected photon arrivals at the 1400 ArCLight tiles (before the sensor model)
 and their ratio to the energy, and the per-tile pattern summed over events.
 
+``--source jaxtpc`` gives lumen JAXTPC's scintillation photons per deposit instead of lumen's yield times the energy
+(:func:`dunefastsim.light.steps.jaxtpc_photon_fn`: recombination at each deposit's dE/dx and angle to the field), so
+light and charge come from one recombination model; the report then also has JAXTPC's photons and charge per MeV and
+the fraction of photons reaching the tiles.
+
 CLI: python -m dunefastsim.light.compare steps.h5 --detector dune_ndlar.lumen --config ndlar.yaml --out light.json
-     [--max-events N] [--samples S]
+     [--max-events N] [--samples S] [--source yield|jaxtpc]
 """
 
 from __future__ import annotations
@@ -50,11 +55,13 @@ def option_b_events(ref_path, n, seed=0, b_dtype="float64"):
     return out, ke[:n]
 
 
-def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=0, b_dtype="float64"):
+def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=0, b_dtype="float64",
+        source="yield"):
     import jax
     import yaml
 
     from dunefastsim import light as _light  # noqa: F401 -- applies light.compat before lumen
+    from dunefastsim import charge as ch
     from dunefastsim.charge import _tools
     from dunefastsim.geometry.ndlar import boxes_from_jaxtpc
     from dunefastsim.light import steps as S
@@ -81,16 +88,31 @@ def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=
 
     det = lumen.load(str(detector))
     params = det.params()
+    n_pad = _pad_size(max(len(e[0]) for evs in sides.values() for e in evs))  # one shape for both sides
+    if source == "jaxtpc":
+        sim = S.light_simulator(config_yaml, n_pad)
+        photon_fn = S.jaxtpc_photon_fn(sim, n_pad)
+        y0 = S.nominal_yield(params)
+    elif source != "yield":
+        raise ValueError(f"source: 'yield' or 'jaxtpc', got {source!r}")
     rows = {k: [] for k in sides}
     tiles = {k: np.zeros(0) for k in sides}
     timing = {}
-    with jax.enable_x64(False):
+    overflow = {k: 0.0 for k in sides}
+    with ch.jaxtpc_precision():
         for side, evs in sides.items():
-            n_pad = _pad_size(max(len(e[0]) for e in evs))
             t_side, t_first = time.perf_counter(), None
             for i, (pos, d, dx, t, de) in enumerate(evs):
                 m = np.asarray(S.inside(pos, lo, hi))
-                seg = S.segments(pos, d, dx, t, de, mask=m, n_pad=n_pad)
+                nq, nl = float("nan"), float("nan")
+                if source == "jaxtpc":
+                    L, Q, ov = photon_fn(*S.pad_deposits(n_pad, pos, d, dx, t, de), sim.default_sim_params)
+                    L = np.asarray(L)[: len(de)]
+                    nq, nl = float(np.asarray(Q).sum()), float(L.sum())
+                    overflow[side] += float(ov)
+                    seg = S.segments(pos, d, dx, t, L / y0, n_pad=n_pad)
+                else:
+                    seg = S.segments(pos, d, dx, t, de, mask=m, n_pad=n_pad)
                 light = lumen.simulate(det, S.source(params, seg), params, samples=samples, seed=seed + i,
                                        speed="exact")
                 a = np.asarray(light.arrivals, np.float64)
@@ -98,17 +120,22 @@ def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=
                     t_first = time.perf_counter() - t_side
                 s = S.summary(light)
                 rows[side].append((float(ke[i]), float(de.sum()), float(de[m].sum()), s["arrivals"], s["error"],
-                                   s["lit"], s["mean_time_ns"]))
+                                   s["lit"], s["mean_time_ns"], nl, nq))
                 tiles[side] = a if not tiles[side].size else tiles[side] + a
-            timing[side] = {"n_pad": n_pad, "first_event_s": t_first,
+            timing[side] = {"first_event_s": t_first,
                             "per_event_s": (time.perf_counter() - t_side - t_first) / max(n - 1, 1)}
 
     report = {"events": n, "detector": str(detector), "config": str(config_yaml), "samples": samples,
-              "speed": "exact", "option_B_dtype": b_dtype, "option_B_seconds": t_b, "timing": timing, "sides": {}}
-    cols = ("ke", "de_all", "de_active", "arrivals", "error", "lit", "mean_time_ns")
+              "speed": "exact", "source": source, "n_pad": n_pad, "option_B_dtype": b_dtype,
+              "option_B_seconds": t_b, "timing": timing, "sides": {}}
+    if source == "jaxtpc":
+        report["lumen_nominal_yield_per_mev"] = y0
+        report["jaxtpc_overflow_mev"] = overflow
+    cols = ("ke", "de_all", "de_active", "arrivals", "error", "lit", "mean_time_ns", "jaxtpc_photons",
+            "jaxtpc_charge")
     for side, r in rows.items():
         a = np.array(r)
-        ke_, _, e, L, err, _, tm = a.T
+        ke_, _, e, L, err, _, tm, nl, nq = a.T
         ok = e > 1.0
         report["sides"][side] = {
             "active_over_ke": float(e.sum() / ke_.sum()),
@@ -117,11 +144,15 @@ def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=
             "arrivals_per_mev_per_event_q10_50_90": np.quantile(L[ok] / e[ok], [0.1, 0.5, 0.9]).round(2).tolist(),
             "mean_time_ns_median": float(np.nanmedian(tm)),
             "lit_median": float(np.median(a[:, 5])),
+            **({"jaxtpc_photons_per_mev": float(nl.sum() / e.sum()), "jaxtpc_charge_e_per_mev": float(nq.sum() / e.sum()),
+                "arrivals_per_photon": float(L.sum() / nl.sum())} if source == "jaxtpc" else {}),
             "columns": cols,
             "per_event": a.round(4).tolist(),
         }
     g, b = report["sides"]["geant4"], report["sides"]["option_B"]
-    report["ratio_B_over_G4"] = {k: b[k] / g[k] for k in ("active_over_ke", "arrivals_per_mev")}
+    report["ratio_B_over_G4"] = {k: b[k] / g[k] for k in ("active_over_ke", "arrivals_per_mev",
+                                                          "jaxtpc_photons_per_mev", "jaxtpc_charge_e_per_mev")
+                                 if k in g}
     rg, rb = np.array(rows["geant4"]), np.array(rows["option_B"])
     both = (rg[:, 2] > 1.0) & (rb[:, 2] > 1.0)
     ratio = (rb[both, 3] / rb[both, 2]) / (rg[both, 3] / rg[both, 2])
@@ -151,13 +182,15 @@ def main(argv=None) -> int:
     p.add_argument("--samples", type=int, default=1 << 16)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--b-dtype", default="float64", choices=["float32", "float64"])
+    p.add_argument("--source", default="yield", choices=["yield", "jaxtpc"],
+                   help="lumen's yield x energy, or JAXTPC's photons per deposit (recombination)")
     a = p.parse_args(argv)
-    rep = run(a.ref, a.detector, a.config, a.max_events, a.samples, a.seed, a.b_dtype)
+    rep = run(a.ref, a.detector, a.config, a.max_events, a.samples, a.seed, a.b_dtype, a.source)
     with open(a.out, "w") as fh:
         json.dump(rep, fh, indent=1)
     short = {s: {k: v for k, v in d.items() if k not in ("per_event", "columns")} for s, d in rep["sides"].items()}
     tiles = {k: v for k, v in rep["tiles"].items() if k not in ("geant4", "option_B")}
-    print(json.dumps({k: rep[k] for k in ("events", "samples", "option_B_seconds", "timing", "ratio_B_over_G4",
+    print(json.dumps({k: rep[k] for k in ("events", "samples", "source", "option_B_seconds", "timing", "ratio_B_over_G4",
                                           "per_event_ratio_B_over_G4_arrivals_per_mev_q10_50_90")}
                      | {"sides": short, "tiles": tiles}, indent=1))
     return 0

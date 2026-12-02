@@ -12,12 +12,20 @@ rows, carry no energy: lumen's padding step, ``ScintillationSteps.LIGHTLESS``), 
 under ``jax.jit`` and one compiled ``lumen.simulate`` serves every event padded to the same size.
 
 lumen's scintillation is the material's (``materials/LAr/SCINTILLATIONYIELD`` and its two components) times the
-energy deposited, Birks off (``birks`` 0): it does not see the drift field. JAXTPC's recombination, which takes light
-from charge per deposit, is not applied here (plan phase 6: JAXTPC's photons as lumen's source, later).
+energy deposited, Birks off (``birks`` 0): it does not see the drift field. To give lumen JAXTPC's light instead
+(recombination at each deposit's dE/dx and angle to the field, L = dE / W_ph - Q, so light and charge anti-correlate
+deposit by deposit), :func:`jaxtpc_photon_fn` computes JAXTPC's photons per deposit and each step's ``edep`` becomes
+photons / lumen's nominal yield: lumen then emits JAXTPC's photon count, its SCINTILLATIONYIELD scale acts as a light
+yield relative to JAXTPC's (1 at nominal), and a derivative in JAXTPC's recombination parameters reaches the light
+through ``edep`` (a ``reweight`` parameter of lumen's source).
 
     seg = segments(pos_mm, dirn, dx_mm, t_ns, de_mev, n_pad=4096)
     src = source(det.params(), seg)
     light = lumen.simulate(det, src, det.params(), samples=1 << 16, seed=0, speed="exact")
+
+    photons, charge, _ = jaxtpc_photon_fn(sim, 4096)(*pad_deposits(4096, pos_mm, dirn, dx_mm, t_ns, de_mev),
+                                                      sim.default_sim_params)
+    seg = segments(pos_mm, dirn, dx_mm, t_ns, photons[:n] / nominal_yield(det.params()), n_pad=4096)
 """
 
 from __future__ import annotations
@@ -77,6 +85,71 @@ def segments(pos_mm, dirn, dx_mm, t_ns, de_mev, mask=None, n_pad: int | None = N
         "edep": pad1(de, 0.0),
         "step_length": pad1(length, MIN_STEP_M),
     }
+
+
+def light_simulator(config_yaml, total_pad: int):
+    """A JAXTPC DetectorSimulator for :func:`jaxtpc_photon_fn` (charge and light only, no readout run).
+
+    A pixel detector forces JAXTPC's track hits on, with a hit chunk of 5000 deposits that ``total_pad`` must be a
+    multiple of; the light path never runs the hits, so the chunk is set to ``total_pad`` and any size works.
+    """
+    from dunefastsim import charge as ch
+
+    ch._tools()
+    from tools.config import create_track_hits_config
+
+    return ch.make_simulator(config_yaml, total_pad=total_pad,
+                             track_config=create_track_hits_config(hits_chunk_size=int(total_pad)))
+
+
+def jaxtpc_photon_fn(sim, total_pad: int, group_size: int = 5, gap_threshold_mm: float = 5.0):
+    """jit-compiled ``(pos_mm, dirn, dx_mm, t_ns, de_mev, valid, sim_params) -> (photons, charge, overflow_mev)``:
+    JAXTPC's scintillation photons and recombined electrons per input deposit (N,), for a fixed N.
+
+    The deposits go through :func:`dunefastsim.charge.device.split_volumes` (JAXTPC's volumes of ``sim.config``; a
+    deposit outside every volume, or beyond ``total_pad`` in one, gets 0) and JAXTPC's light calculator
+    (recombination at the deposit's dE/dx and angle to the drift field; L = dE / W_ph - Q), and each slot's numbers
+    are scattered back to the deposit it came from. Differentiable in ``sim_params`` (the recombination parameters,
+    the field) and in the deposit energies. Call it with 64-bit mode off (``charge.jaxtpc_precision``); build ``sim``
+    with :func:`light_simulator`.
+    """  # noqa: D205
+    import jax
+    import jax.numpy as jnp
+
+    from dunefastsim.charge import device as dv
+
+    vt = dv.volume_table(sim.config)
+
+    def f(pos, d, dx, t, de, valid, sim_params):
+        n = pos.shape[0]
+        theta = jnp.arccos(jnp.clip(d[:, 2], -1.0, 1.0))
+        phi = jnp.arctan2(d[:, 1], d[:, 0])
+        z = jnp.zeros(n, jnp.int32)
+        stacked, info = dv.split_volumes(vt, total_pad, pos, de, dx, theta, phi, z, t / 1000.0, z, z, z, valid,
+                                         group_size, gap_threshold_mm)
+        q, light = dv.light_stacked(sim, stacked, sim_params)
+        idx = jnp.where(info.original_index >= 0, info.original_index, n).ravel()
+        back = lambda a: jnp.zeros(n, a.dtype).at[idx].add(a.ravel(), mode="drop")  # noqa: E731
+        return back(light), back(q), info.overflow_mev
+
+    return jax.jit(f)
+
+
+def pad_deposits(n_pad: int, pos_mm, dirn, dx_mm, t_ns, de_mev):
+    """The five deposit arrays padded to ``n_pad`` rows (float32), and the valid mask."""
+    n = len(de_mev)
+    if n > n_pad:
+        raise ValueError(f"pad_deposits: {n} deposits do not fit n_pad={n_pad}")
+    k = n_pad - n
+    p2 = lambda a, v: np.concatenate([np.asarray(a, np.float32).reshape(n, 3), np.full((k, 3), v, np.float32)])  # noqa: E731
+    p1 = lambda a: np.concatenate([np.asarray(a, np.float32), np.zeros(k, np.float32)])  # noqa: E731
+    return (p2(pos_mm, 0.0), p2(dirn, 0.0) + np.array([0, 0, 1], np.float32) * (np.arange(n_pad) >= n)[:, None],
+            p1(dx_mm), p1(t_ns), p1(de_mev), np.arange(n_pad) < n)
+
+
+def nominal_yield(params, material: str = MATERIAL) -> float:
+    """lumen's nominal scintillation yield of ``material`` (photons per MeV)."""
+    return float(np.asarray(params[f"materials/{material}/SCINTILLATIONYIELD"]))
 
 
 def source(params, seg: dict, material: str = MATERIAL):

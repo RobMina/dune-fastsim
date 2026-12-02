@@ -11,8 +11,13 @@ The base point scales each key to 1, or below 1 where a step up would leave the 
 ``efficiency`` is 1 nominally). ``materials/LAr/RINDEX`` has no derivative in lumen 0.2 (by value only): it is not
 checked, and ``jax.grad`` over a whole ``Params`` refuses because of it, so the gradient is taken over scale factors.
 
+``--source jaxtpc`` gives lumen JAXTPC's photons per deposit (``light.steps.jaxtpc_photon_fn``) and adds JAXTPC's
+recombination parameters and drift field as keys (``jaxtpc/recomb/<field>``: the EMB model's ``alpha``, ``beta_90``
+and ``field_strength_Vcm`` for ND-LAr): their derivatives run through JAXTPC's recombination into lumen's step
+energies, the coupled Q/L gradient decision 6 (a) asks for.
+
 CLI: python -m dunefastsim.light.gradcheck steps.h5 --detector dune_ndlar.lumen --config ndlar.yaml --out grad.json
-     [--event 0] [--samples 65536] [--seeds 4] [--keys K1,K2,...]
+     [--event 0] [--samples 65536] [--seeds 4] [--keys K1,K2,...] [--source yield|jaxtpc]
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import numpy as np
 KEYS = ("materials/LAr/SCINTILLATIONYIELD", "materials/LAr/RAYLEIGH", "materials/LAr/ABSLENGTH",
         "sensors/arclight/efficiency", "sensors/arclight/qe")
 STEPS = (1 / 16, 1 / 64, 1 / 128)
+JAXTPC_KEYS = ("jaxtpc/recomb/alpha", "jaxtpc/recomb/beta_90", "jaxtpc/recomb/field_strength_Vcm")
 
 
 def values(x):
@@ -34,17 +40,21 @@ def values(x):
 
 def base_scale(params, key, hmax: float) -> float:
     """1, or the scale below 1 at which 1 + hmax of it stays in the key's range (a value at its upper edge)."""
+    if key.startswith("jaxtpc/"):
+        return 1.0
     hi = params.info(key).range[1]
     vmax = float(values(params[key]).max())
     return 1.0 if vmax * (1 + hmax) <= hi else 0.9 * hi / vmax / (1 + hmax)
 
 
-def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys=KEYS, steps=STEPS, log=print):
+def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys=KEYS, steps=STEPS, log=print,
+        source="yield"):
     import jax
     import jax.numpy as jnp
     import yaml
 
     from dunefastsim import light as _light  # noqa: F401 -- applies light.compat before lumen
+    from dunefastsim import charge as ch
     from dunefastsim.charge import _tools
     from dunefastsim.geometry.ndlar import boxes_from_jaxtpc
     from dunefastsim.light import steps as S
@@ -53,9 +63,14 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
 
     det = lumen.load(str(detector))
     p0 = det.params()
-    known = set(p0.keys())
-    keys = [k for k in keys if k in known]
     methods = {k: str(p0.info(k).method) for k in p0.keys()}
+    if source == "jaxtpc":
+        sim = S.light_simulator(config_yaml, 4096)
+        rp0 = sim.default_sim_params.recomb_params
+        for k in JAXTPC_KEYS:
+            if hasattr(rp0, k.split("/")[-1]):
+                methods[k] = "jax (JAXTPC recombination -> lumen edep, reweight)"
+    keys = [k for k in keys if k in methods]
     with open(config_yaml) as fh:
         boxes = boxes_from_jaxtpc(yaml.safe_load(fh))
     lo, hi = boxes.centres_mm - boxes.half_mm, boxes.centres_mm + boxes.half_mm
@@ -63,7 +78,16 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
     with loader.ParticleStepExtractor(str(ref_path)) as ex:
         pos, d, dx, t, de = S.from_step_record(ex.extract_step_arrays(int(event)))
     m = np.asarray(S.inside(pos, lo, hi))
-    seg = S.segments(pos, d, dx, t, de, mask=m, n_pad=max(1024, 1 << int(np.ceil(np.log2(max(len(de), 1))))))
+    n_pad = max(1024, 1 << int(np.ceil(np.log2(max(len(de), 1)))))
+    if source == "jaxtpc":
+        if n_pad != 4096:
+            sim = S.light_simulator(config_yaml, n_pad)
+        photon_fn = S.jaxtpc_photon_fn(sim, n_pad)
+        dep_pad = S.pad_deposits(n_pad, pos, d, dx, t, de)
+        y0 = S.nominal_yield(p0)
+        seg = None  # built from JAXTPC's photons in each call
+    else:
+        seg = S.segments(pos, d, dx, t, de, mask=m, n_pad=n_pad)
     log(f"event {event}: {len(de)} steps, {de[m].sum():.1f} MeV active; keys {keys}")
 
     c0 = {k: base_scale(p0, k, max(steps)) for k in keys}
@@ -71,19 +95,32 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
     def scaled(sc):
         p = p0
         for k, f in sc.items():
-            p = p.scale(k, f)
+            if not k.startswith("jaxtpc/"):
+                p = p.scale(k, f)
         return p
+
+    def sim_params(sc):
+        sp = sim.default_sim_params
+        rp = sp.recomb_params
+        rp = rp._replace(**{k.split("/")[-1]: getattr(rp, k.split("/")[-1]) * f for k, f in sc.items()
+                            if k.startswith("jaxtpc/recomb/")})
+        return sp._replace(recomb_params=rp)
 
     def total(sc, seed, reference=None):
         p = scaled(sc)
-        light = lumen.simulate(det, S.source(p, seg), p, samples=samples, seed=seed, reference=reference,
+        sg = seg
+        if source == "jaxtpc":
+            light_q = photon_fn(*dep_pad, sim_params(sc))[0][: len(de)]
+            sg = S.segments(pos, d, dx, t, light_q / y0, n_pad=n_pad)
+        light = lumen.simulate(det, S.source(p, sg), p, samples=samples, seed=seed, reference=reference,
                                speed="exact")
         return lumen.readout.pe(light, p).sum()
 
     base = {k: jnp.float32(v) for k, v in c0.items()}
-    report = {"event": int(event), "samples": samples, "speed": "exact", "active_mev": float(de[m].sum()),
+    report = {"event": int(event), "samples": samples, "speed": "exact", "source": source,
+              "active_mev": float(de[m].sum()),
               "methods": methods, "base_scale": c0, "keys": {}, "reverse": []}
-    with jax.enable_x64(False):
+    with ch.jaxtpc_precision():
         for k in keys:
             rows = []
             for seed in range(seeds):
@@ -101,10 +138,28 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
                 log(f"{k} seed {seed}: {val:.5g} pe, d/ds {slope:.5g}; finite differences "
                     + ", ".join(f"h=1/{round(1 / h)} {r:+.1e}" for h, r in zip(steps, rel, strict=True)))
             sl = np.array([r["d_dscale"] for r in rows])
+            fd = np.array([r["fd"] for r in rows])  # (seeds, steps)
+            sem = lambda a: float(a.std(ddof=1) / np.sqrt(len(a))) if len(a) > 1 else None  # noqa: E731
             report["keys"][k] = {"method": methods[k], "base_scale": c0[k], "seeds": rows,
-                                 "d_dscale_mean": float(sl.mean()),
-                                 "d_dscale_sem": float(sl.std(ddof=1) / np.sqrt(len(sl))) if len(sl) > 1 else None,
+                                 "d_dscale_mean": float(sl.mean()), "d_dscale_sem": sem(sl),
+                                 "fd_mean": fd.mean(0).tolist(), "fd_sem": [sem(fd[:, j]) for j in range(len(steps))],
                                  "fd_rel_at_smallest_h_max": float(max(abs(r["fd_rel"][-1]) for r in rows))}
+            if k.startswith("jaxtpc/"):
+                # the JAXTPC side alone (deterministic): d(total photons)/ds against finite differences. Over the
+                # whole chain the finite differences are noisy here: lumen's reference holds its parameters' random
+                # choices but not the source's step energies, so a step's chance of being drawn moves with s; the
+                # seed means of derivative and differences are compared instead.
+                ph = lambda s: photon_fn(*dep_pad, sim_params({**base, k: s}))[0].sum()  # noqa: B023, E731
+                pv, pd = jax.jvp(ph, (base[k],), (jnp.float32(1.0),))
+                pfd = [(float(ph(base[k] + h)) - float(ph(base[k] - h))) / (2 * h) for h in steps]
+                report["keys"][k]["jaxtpc_photons"] = {"value": float(pv), "d_dscale": float(pd), "fd": pfd,
+                                                       "fd_rel": [(x - float(pd)) / abs(float(pd)) for x in pfd]}
+                log(f"{k}: JAXTPC photons {float(pv):.6g}, d/ds {float(pd):.6g}; finite differences "
+                    + ", ".join(f"h=1/{round(1 / h)} {(x - float(pd)) / abs(float(pd)):+.1e}"
+                                for h, x in zip(steps, pfd, strict=True)))
+            log(f"{k}: d/ds over seeds {sl.mean():.5g} +- {sem(sl) or 0:.2g}; finite differences "
+                + ", ".join(f"h=1/{round(1 / h)} {fd[:, j].mean():.5g} +- {sem(fd[:, j]) or 0:.2g}"
+                            for j, h in enumerate(steps)))
         for seed in range(min(seeds, 2)):
             t1 = time.perf_counter()
             g = jax.grad(total)(base, seed)
@@ -129,11 +184,13 @@ def main(argv=None) -> int:
     p.add_argument("--event", type=int, default=0)
     p.add_argument("--samples", type=int, default=1 << 16)
     p.add_argument("--seeds", type=int, default=4)
-    p.add_argument("--keys", default=",".join(KEYS))
+    p.add_argument("--keys", default=None, help="default: lumen's five, plus JAXTPC's recombination with jaxtpc")
+    p.add_argument("--source", default="yield", choices=["yield", "jaxtpc"])
     a = p.parse_args(argv)
+    keys = a.keys.split(",") if a.keys else list(KEYS) + (list(JAXTPC_KEYS) if a.source == "jaxtpc" else [])
     t0 = time.time()
-    rep = run(a.ref, a.detector, a.config, a.event, a.samples, a.seeds, a.keys.split(","),
-              log=lambda *x: print(f"[{time.time() - t0:7.1f} s]", *x, flush=True))
+    rep = run(a.ref, a.detector, a.config, a.event, a.samples, a.seeds, keys,
+              log=lambda *x: print(f"[{time.time() - t0:7.1f} s]", *x, flush=True), source=a.source)
     with open(a.out, "w") as fh:
         json.dump(rep, fh, indent=1)
     print(json.dumps({k: {kk: v[kk] for kk in ("method", "base_scale", "d_dscale_mean", "d_dscale_sem",

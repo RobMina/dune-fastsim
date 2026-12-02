@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.16)
+## Status (v0.0.17)
 
 | Piece | State |
 |---|---|
@@ -32,7 +32,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) up to 1 GeV (Moller/Bhabha, Seltzer-Berger, Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), Tsai bremsstrahlung above, positron annihilation in flight (v0.0.8), Klein-Nishina Compton, pair production (Geant4's total cross section below 30 GeV, v0.0.9), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
-| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16; below) |
+| `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16); `--source jaxtpc` gives lumen JAXTPC's recombination-corrected photons per deposit, with gradients in recombination and field through to the light (v0.0.17; below) |
 | `ldm` (bdnmc-dune, BdNMC's JAX port) | `ldm.chain`: BdNMC's port -> option B -> JAXTPC charge and light in one on-device chain, compared event by event with Geant4 (v0.0.13) |
 | `container/dune-fastsim-jax.def` | stub, not built |
 
@@ -307,6 +307,42 @@ scatter of a photon, so the weights spread). Fitting it will need many more phot
 `materials/LAr/RINDEX` has no derivative in lumen 0.2 (`GradientNotAvailable`), so `jax.grad` over a whole `Params`
 refuses; take it over scale factors or the keys wanted. Cost on 4 CPU cores: a forward derivative 1.2 s and a
 reverse pass over the five 1.2 s after compiling (4-30 s per new function), 1.6 GB; the default run 4 min.
+
+### Light from JAXTPC's recombination (v0.0.17)
+
+lumen's own scintillation is the argon yield times the energy, blind to the drift field. With `--source jaxtpc`
+(`light.compare`, `light.gradcheck`) lumen emits JAXTPC's photons instead: `light.steps.jaxtpc_photon_fn` splits the
+deposits into JAXTPC's drift volumes, runs JAXTPC's recombination (EMB for ND-LAr, at each deposit's dE/dx and angle to
+the field; L = dE / W_ph - Q) and scatters each deposit's photons and electrons back to it; each lumen step's energy
+becomes photons / lumen's nominal yield (24,000 per MeV). Light and charge then come from one model and anti-correlate
+deposit by deposit, lumen's SCINTILLATIONYIELD scale becomes a light yield relative to JAXTPC's, and a derivative in
+the recombination parameters or the field reaches the light through lumen's step energies. Build the simulator with
+`light.steps.light_simulator` (a pixel detector forces JAXTPC's track hits on; the light path never runs them).
+
+On the 500 mid-module 1 GeV electrons, 2^16 photons per event:
+
+| | Geant4 | option B | B / Geant4 |
+|---|---|---|---|
+| JAXTPC photons per active MeV | 23,210 | 23,134 | 0.997 |
+| JAXTPC electrons per active MeV | 28,061 | 28,138 | 1.003 |
+| expected arrivals at the tiles per active MeV | 6928 +- 2 | 6879 +- 2 | 0.993 |
+| per event, 10 / 50 / 90 % | | | 0.890 / 0.996 / 1.103 |
+| arrivals per JAXTPC photon | 0.2985 | 0.2973 | 0.996 |
+
+Tile patterns: cosine 0.9997. Option B's 0.3 % more charge and 0.3 % less light are one recombination effect (as JAXTPC's
+own totals in B3), and the acceptance ratio, 0.996, is the one the yield source gave: so far option B's light differs
+from Geant4's through where its energy lands and how its dE/dx splits it, both under 0.5 %. JAXTPC's light is 3 % below
+lumen's 24,000 per MeV for these showers. Its box models give no charge where alpha + xi <= 1 (below ~0.3 MeV/cm at
+0.5 kV/cm): all of such a step's quanta are light.
+
+Gradients (`light.gradcheck --source jaxtpc`, Geant4 event 0, 4 seeds): on the JAXTPC side alone, d(photons)/d(scale)
+of EMB alpha, beta_90 and the field matches finite differences to 2e-5, 3e-4 and 2e-4. Through lumen, d(pe)/d(scale)
+is -19,033 +- 37 (alpha), +478 +- 4 (beta_90) and -478 +- 4 (field; equal and opposite to beta_90, as the model has
+beta_90 / field), against the tile acceptance (4.80e-4 pe per JAXTPC photon on this event) times the photon
+derivative: -19,190, +477, -477. Finite differences of the whole chain are noisy for these keys (lumen's `reference`
+holds its parameters' random choices, not the source's step energies, so a step's chance of being drawn moves with
+them). `jax.grad` over all eight scales equals the forward derivatives to 4e-7. Cost: as the yield source, 1.5-1.6 s
+per event per side; 500 events in 29 min and 4.4 GB; the gradient check 6 min.
 
 ### Known issue: two ND-LAr layouts
 
