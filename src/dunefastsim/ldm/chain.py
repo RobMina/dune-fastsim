@@ -267,8 +267,14 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
                 report["option_B"]["tiles"]["arrivals_per_mev"] / report["geant4"]["tiles"]["arrivals_per_mev"])
         if len(pairs) > 1:
             b, g = _side(rows_b[pi, :4]), _side(g4[pj])
+            from dunefastsim.paired import paired_report  # the same scatters: pairs are paired units
+
             report["paired"] = {"option_B": b, "geant4": g, "ratio_B_over_G4": {k: b[k] / g[k] for k in keys},
                                 "pairs": [[int(a), int(c)] for a, c in pairs]}
+            tot = {"charge": (g4[pj, 2], rows_b[pi, 2]), "photons": (g4[pj, 3], rows_b[pi, 3])}
+            if light is not None:
+                tot["tile_arrivals"] = (tg[pj, 0], tl[pi, 0])
+            report["paired"]["paired_B_over_G4"] = paired_report(g4[pj, 1], rows_b[pi, 1], **tot)
             if light is not None:
                 tb_, tg_ = _tiles(rows_b[pi, 1], tl[pi]), _tiles(g4[pj, 1], tg[pj])
                 report["paired"]["option_B"]["tiles"], report["paired"]["geant4"]["tiles"] = tb_, tg_

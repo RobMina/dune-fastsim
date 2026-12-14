@@ -154,6 +154,10 @@ def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=
     both = (rg[:, 2] > 1.0) & (rb[:, 2] > 1.0)
     ratio = (rb[both, 3] / rb[both, 2]) / (rg[both, 3] / rg[both, 2])
     report["per_event_ratio_B_over_G4_arrivals_per_mev_q10_50_90"] = np.quantile(ratio, [0.1, 0.5, 0.9]).round(4).tolist()
+    from dunefastsim.paired import paired_report  # same primaries on both sides: events are paired units
+
+    extra = {"jaxtpc_photons": (rg[:, 7], rb[:, 7]), "jaxtpc_charge": (rg[:, 8], rb[:, 8])} if source == "jaxtpc" else {}
+    report["paired_B_over_G4"] = paired_report(rg[:, 2], rb[:, 2], arrivals=(rg[:, 3], rb[:, 3]), **extra)
     tg, tb = tiles["geant4"], tiles["option_B"]
     bright = tg > 1e-3 * tg.max()
     report["tiles"] = {
