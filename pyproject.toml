@@ -18,10 +18,11 @@ jax = ["jax==0.12.0.1"]
 # Install the three from git with --no-deps at dunefastsim.light's pins (README).
 # LDM events and the edep-sim job: bdnmc-dune (also gives the GDML reader used by dunefastsim.geometry).
 ldm = ["bdnmc-dune @ git+https://github.com/RobMina/bdnmc-dune.git@165be9ebd7cd8a6dbb1038e7ed3c62ea36235955"]
-# Option B transport: hep-simkernels (Geant4-matched e+- kernels; needs hep-simlib installed first, same pins as
-# mu2e-fastsim's core).
-transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@b5868350f789f49dfc174110e72d55a40758de67",
-             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@2c3f0d4e74d31e79f72e37a346d561b306443db5"]
+# Option B transport: hep-simkernels (Geant4-matched e+- kernels, device helpers; needs hep-simlib installed first).
+# Pinned to both libraries' main of 2026-12-14. light.compare, light.gradcheck and ldm.chain need it too
+# (hepsimkernels.device.shapes).
+transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@18cd80e326313633ac9a800b5ad324dd3a8d276d",
+             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@aa5f4b5d31dc9aee389a5c37d7fc7b92d00b62a4"]
 test = ["pytest"]
 # Charge (JAXTPC) is NOT an extra: it has no licence yet and only supports an editable install from a checkout.
 # Clone it at dunefastsim.charge.JAXTPC_PIN, `pip install --no-deps -e` it (it declares jax<0.7) and set JAXTPC_ROOT.
@@ -32,6 +33,9 @@ dunefastsim = "dunefastsim.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["dunefastsim*"]
+
+[tool.setuptools.package-data]
+"dunefastsim.geometry" = ["inputs.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

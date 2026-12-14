@@ -327,6 +327,14 @@ def wentzel_table(nq=601, qmin=1e-10, qmax=0.999):
 KCUT_REFERENCE = 0.00441638  # MeV: the reference's gamma production threshold in LAr (500 um range cut, its log)
 
 
+def tables_fingerprint(tables) -> str:
+    """sha256 of a HostTables' content (hepsimlib.library.fingerprint.content_fingerprint): which tables made a run,
+    for its report. Equal tables give equal fingerprints across processes and machines (host arrays only)."""
+    from hepsimlib.library.fingerprint import content_fingerprint
+
+    return content_fingerprint(tables)
+
+
 def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002, nk=281, nc=129,
                  nx=129):
     """Tables for liquid argon with delta production cut ``tcut`` and photon cut ``kcut`` (MeV).

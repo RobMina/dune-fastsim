@@ -125,3 +125,23 @@ def jaxtpc_config(template: dict, boxes: Boxes, offset_mm=None, pitch_cm: float 
     out = {k: v for k, v in template.items() if k != "volumes"}
     out["volumes"] = jaxtpc_volumes(boxes, offset_mm, pitch_cm)
     return out
+
+
+INPUTS = "inputs.json"  # pinned GDMLs (hepsimlib.library.inputs manifest): sizes and sha256, never the files
+
+
+def input_manifest() -> dict:
+    """The validated manifest of the GDMLs this package's frame and references use (hepsimlib.library.inputs)."""
+    import json
+    from importlib.resources import files
+
+    from hepsimlib.library import inputs
+
+    return inputs.validate(json.loads(files("dunefastsim.geometry").joinpath(INPUTS).read_text()))
+
+
+def check_inputs(root) -> list[dict]:
+    """Per pinned GDML under ``root`` (a directory the caller names): ok, missing, size- or hash-mismatch."""
+    from hepsimlib.library import inputs
+
+    return inputs.check(input_manifest(), root)
