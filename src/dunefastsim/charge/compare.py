@@ -73,8 +73,9 @@ def run(ref_path, config_yaml, max_events=None, total_pad=20000, pixels=0, seed=
         overflow = 0.0
     for g, idx in enumerate(C.energy_batches(ke[:n], 120000.0, 64)):
         pad = 64 - len(idx)
-        out = fb(jax.random.fold_in(key, g), np.pad(ke[idx], (0, pad)), np.pad(vtx[idx], ((0, pad), (0, 0))),
-                 np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0))
+        e, v = np.pad(ke[idx], (0, pad)), np.pad(vtx[idx], ((0, pad), (0, 0)))
+        d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+        out = fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(seed, e, v, d))  # keyed per primary
         evs = None if device_split else cs.split_events(out, 64)[0]
         for j, i in enumerate(idx):
             deps = {"geant4": ch.step_file_deposits(ref_path, int(i), cfg)}

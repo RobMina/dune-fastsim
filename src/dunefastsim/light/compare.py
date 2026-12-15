@@ -42,8 +42,9 @@ def option_b_events(ref_path, n, seed=0, b_dtype="float64"):
         out = [None] * n
         for g, idx in enumerate(C.energy_batches(ke[:n], 120000.0, 64)):
             pad = 64 - len(idx)
-            dep = fb(jax.random.fold_in(key, g), np.pad(ke[idx], (0, pad)), np.pad(vtx[idx], ((0, pad), (0, 0))),
-                     np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0))
+            e, v = np.pad(ke[idx], (0, pad)), np.pad(vtx[idx], ((0, pad), (0, 0)))
+            d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+            dep = fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(seed, e, v, d))  # keyed per primary
             evs = cs.split_events(dep, 64)[0]
             for j, i in enumerate(idx):
                 out[int(i)] = evs[j]

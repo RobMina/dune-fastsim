@@ -152,7 +152,8 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
         v = jnp.where(live[:, None], prim["vtx"][ii], 0.0)
         d = jnp.where(live[:, None], prim["dir"][ii], jnp.array([0.0, 0.0, 1.0], jdt))
         t0 = time.perf_counter()
-        out = sync(fb(jax.random.fold_in(key, g), e, v, d))
+        # keyed streams: each shower from its primary's content and key_seed alone (on the device)
+        out = sync(fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(key_seed, e, v, d, xp=jnp)))
         t["option_B"] += time.perf_counter() - t0
         t0 = time.perf_counter()
         m_cap = out.de.shape[0]

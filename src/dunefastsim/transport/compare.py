@@ -329,7 +329,8 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             v = np.pad(vtx[idx], ((0, pad), (0, 0)))
             d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
             t0 = time.perf_counter()
-            out = fb(jax.random.fold_in(key, g), e, v, d)
+            # keyed streams: each primary's shower depends on its own content and the seed, not on its batch
+            out = fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(seed, e, v, d))
             evs, info = cs.split_events(out, b_batch)
             dt_g = time.perf_counter() - t0
             if t_compile is None:

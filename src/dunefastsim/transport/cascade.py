@@ -199,7 +199,12 @@ def _g_screen(x):
     return jnp.where(x < 1e-3, xs * xs * (0.5 - xs * (2.0 / 3.0 - 0.75 * xs)), jnp.log1p(xl) - xl / (1.0 + xl))
 
 
-def _msc_mixed(tb, cfg, pos, Tm, s, d, key):
+def _msc_uniforms(cfg) -> int:
+    """Uniforms per lane that _msc_mixed reads: the soft u and its azimuth, then five per hard trial."""
+    return 2 + 5 * cfg.msc_k_hard
+
+
+def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
     """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc scheme).
 
     Collisions with u = 1 - cos(theta) below a boundary u_c are soft: summed into one deflection, u exponential with
@@ -207,7 +212,8 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, key):
     a Poisson number of screened-Rutherford trials (nuclei up to u = 2, atomic electrons up to u_e), each accepted
     with the Mott factor (e-: G4ScreeningMottCrossSection fit; e+: McKinley-Feshbach) times the nuclear form factor
     above 100 MeV over its envelope. u_c puts hard collisions every C1 lambda_1, but at most mu_max per step on
-    average; at most k_hard are sampled. Returns the new direction."""
+    average; at most k_hard are sampled. ``um``: uniforms (_msc_uniforms(cfg), lanes) in (0, 1). Returns the new
+    direction."""
     dt = d.dtype
     lnt = jnp.log(jnp.maximum(Tm, 1e-6))
     k = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.msc_k, 1e-300)), pos, lnt, tb.lnt0, tb.dlnt))
@@ -226,16 +232,15 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, key):
     # soft: Sigma_1 of collisions below u_c (screened Rutherford), one exponential u
     sig1s = k * (zz * _g_screen(uc / scr) + _g_screen(jnp.minimum(uc, ue) / scr))
     m1 = -jnp.expm1(-s * sig1s)
-    ks = jax.random.split(key, 3)
-    us = jax.random.uniform(ks[0], s.shape, dt, minval=1e-30, maxval=1.0)
+    us = jnp.maximum(um[0], 1e-30)
     u_soft = jnp.minimum(-m1 * jnp.log(us), 2.0)
-    d = _rotate_u(d, u_soft, 2.0 * jnp.pi * jax.random.uniform(ks[1], s.shape, dt))
+    d = _rotate_u(d, u_soft, 2.0 * jnp.pi * um[1])
     # hard: envelope rates on nuclei and electrons above u_c
     r_nuc = k * zz * (1.0 / (uc + scr) - 1.0 / (2.0 + scr))
     r_ele = jnp.where(ue > uc, k * (1.0 / (uc + scr) - 1.0 / (ue + scr)), 0.0)
     mu = s * env * (r_nuc + r_ele)
     p_nuc = r_nuc / jnp.maximum(r_nuc + r_ele, 1e-300)
-    uh = jax.random.uniform(ks[2], (cfg.msc_k_hard, 5) + s.shape, dt, minval=1e-30, maxval=1.0)
+    uh = jnp.maximum(um[2:].reshape((cfg.msc_k_hard, 5) + s.shape), 1e-30)
     # number of trials: inverse-CDF Poisson, capped at k_hard
     pmf = jnp.exp(-mu)
     cdf = pmf
@@ -317,7 +322,9 @@ class State(NamedTuple):
     next_tid: jax.Array
     q: jax.Array  # next primary waiting to enter (B2)
     dep: Deposits
-    key: jax.Array
+    key: jax.Array  # only the "urban" fluctuation model draws from it (not keyed per particle)
+    rkey: jax.Array  # (n,) uint64: each particle's own random stream (keyed draws, see showers)
+    nstep: jax.Array  # (n,) uint64: steps this particle has taken (the counter of its stream)
 
 
 class Primaries(NamedTuple):
@@ -325,6 +332,23 @@ class Primaries(NamedTuple):
     T: jax.Array  # (B,) MeV
     x: jax.Array  # (B, 3) mm
     d: jax.Array  # (B, 3) unit
+    rkey: jax.Array  # (B,) uint64 stream key
+
+
+SECONDARY_SALT = (0x2545F4914F6CDD1D, 0x9E6C63D0676A9A99)  # secondaries' keys: splitmix64(step key ^ salt)
+
+
+def primary_keys(seed: int, energy_mev, vertex_mm, direction, xp=None):
+    """uint64 stream key per primary from its own content (kinetic energy, vertex, direction as float64) and a seed
+    (hepsimkernels.device.rng.row_keys): the same primary gets the same key, so the same shower, in any batch, subset or
+    order. Identical primaries share a key (and a shower): give them distinct seeds or vertices."""
+    from hepsimkernels.device.rng import row_keys
+
+    xp = np if xp is None else xp
+    e = xp.asarray(energy_mev, xp.float64).reshape(-1)
+    v = xp.asarray(vertex_mm, xp.float64).reshape(-1, 3)
+    d = xp.asarray(direction, xp.float64).reshape(-1, 3)
+    return row_keys([e, v[:, 0], v[:, 1], v[:, 2], d[:, 0], d[:, 1], d[:, 2]], seed=np.uint64(seed), xp=xp)
 
 
 def _isum(b):
@@ -338,9 +362,22 @@ def _icum(b):
 def _step(tb: Tables, cfg: Config, st: State) -> State:
     dt = st.T.dtype
     n = cfg.n_cap
-    key, ku, kn, kf1, kf2, km = jax.random.split(st.key, 6)
-    u = jax.random.uniform(ku, (n, 18), dt, minval=1e-12, maxval=1.0)
-    z = jax.random.normal(kn, (n, 2), dt)
+    from hepsimkernels.device.rng import counters, keyed_uniform, splitmix64
+
+    from dunefastsim.transport import fluct
+
+    key, kf1, kf2 = jax.random.split(st.key, 3)
+    # keyed draws (v0.0.19): each lane's uniforms are a function of its particle's stream key and step count only,
+    # so a shower is the same whatever shares the buffer with it (hepsimkernels.device.rng.keyed_uniform)
+    n_f = fluct.n_uniforms()
+    n_u = 20 + n_f + _msc_uniforms(cfg)
+    step_key = splitmix64(st.rkey ^ splitmix64(st.nstep, jnp), jnp)
+    U = keyed_uniform(step_key, 0, counters((n_u,), jnp), dtype=dt, xp=jnp)  # (n, n_u) in (0, 1)
+    u = U[:, :18]
+    rr = jnp.sqrt(-2.0 * jnp.log(U[:, 18]))
+    z = jnp.stack([rr * jnp.cos(2.0 * jnp.pi * U[:, 19]), rr * jnp.sin(2.0 * jnp.pi * U[:, 19])], axis=1)
+    uf = U[:, 20:20 + n_f].T
+    um = U[:, 20 + n_f:].T
     kind, T, x, d = st.kind, st.T, st.x, st.d
     alive = kind >= 0
     charged = (kind == E_MINUS) | (kind == E_PLUS)
@@ -361,11 +398,9 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     ranged = s >= r
     T_mean = jnp.minimum(jnp.where(ranged, 0.0, _range_inverse(tb, pos, r - s)), T)
     if cfg.fluctuate and cfg.fluct_model == "universal":
-        from dunefastsim.transport import fluct
-
         mean = T - T_mean
         cut = jnp.minimum(tb.tcut, jnp.where(pos, Tsafe, 0.5 * Tsafe))  # min(production cut, Tmax)
-        fl = fluct.sample_universal(kf1, mean, cut, tb.mc.I, tb.mc.e0)
+        fl = fluct.sample_universal_u(uf, mean, cut, tb.mc.I, tb.mc.e0)
         loss = jnp.where(ranged, T, jnp.clip(fl, 0.0, T))
         loss = jnp.where(jnp.isfinite(loss), loss, mean)
         T_post = jnp.where(charged, T - loss, T_mean)
@@ -416,7 +451,7 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     pc = jnp.sqrt(jnp.maximum(Tm * (Tm + 2 * ME), 1e-12))
     beta = pc / (Tm + ME)
     if cfg.msc == "mixed":
-        d_msc = _msc_mixed(tb, cfg, pos, Tm, s, d, km)
+        d_msc = _msc_mixed(tb, cfg, pos, Tm, s, d, um)
     elif cfg.msc == "wentzel":
         lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt))
         q = -jnp.expm1(-jnp.maximum(s, 1e-12) / lam)
@@ -568,8 +603,14 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     ntm = scatter(jnp.zeros((n,), dt), (i_s, i_1, i_2), (s_t, t1, t1))
     ntid = scatter(jnp.full((n,), -1, st.tid.dtype), (i_s, i_1, i_2), (st.tid, tid1, tid2))
     nsid = scatter(jnp.zeros((n,), st.sid.dtype), (i_s, i_1, i_2), (st.sid, st.sid, st.sid))
+    # a survivor keeps its stream and takes its next step; a secondary starts a stream of its own
+    rk1 = splitmix64(step_key ^ jnp.uint64(SECONDARY_SALT[0]), jnp)
+    rk2 = splitmix64(step_key ^ jnp.uint64(SECONDARY_SALT[1]), jnp)
+    nrk = scatter(jnp.zeros((n,), jnp.uint64), (i_s, i_1, i_2), (st.rkey, rk1, rk2))
+    zero = jnp.zeros((n,), jnp.uint64)
+    nns = scatter(zero, (i_s, i_1, i_2), (st.nstep + jnp.uint64(1), zero, zero))
     dep = dep._replace(lost_mev=dep.lost_mev.at[st.sid].add(lost))
-    return State(nk, nT, nx, nd, ntm, ntid, nsid, st.next_tid + cnt_1 + cnt_2, st.q, dep, key)
+    return State(nk, nT, nx, nd, ntm, ntid, nsid, st.next_tid + cnt_1 + cnt_2, st.q, dep, key, nrk, nns)
 
 
 def _inject(cfg: Config, pr: Primaries, st: State) -> State:
@@ -586,23 +627,34 @@ def _inject(cfg: Config, pr: Primaries, st: State) -> State:
         kind=jnp.where(new, pr.kind[p], st.kind), T=jnp.where(new, pr.T[p], st.T),
         x=jnp.where(new[:, None], pr.x[p], st.x), d=jnp.where(new[:, None], pr.d[p], st.d),
         t=jnp.where(new, 0.0, st.t), tid=jnp.where(new, st.next_tid + j - live, st.tid),
-        sid=jnp.where(new, p, st.sid), next_tid=st.next_tid + k, q=st.q + k)
+        sid=jnp.where(new, p, st.sid), next_tid=st.next_tid + k, q=st.q + k,
+        rkey=jnp.where(new, pr.rkey[p], st.rkey), nstep=jnp.where(new, jnp.uint64(0), st.nstep))
 
 
-def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS) -> Deposits:
+def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS, rkeys=None) -> Deposits:
     """Deposits of B primaries (energy (B,), vertex (B, 3), direction (B, 3)) through one particle buffer (B2).
 
     Primaries enter as lanes free up, so one call keeps the buffer full while showers of very different sizes run.
     Each deposit's ``anc`` is its primary's index; ``lost_mev`` is (B,). Track ids are unique within the call and a
-    primary's id is lower than any of its descendants'. Zero-energy primaries are harmless padding."""
+    primary's id is lower than any of its descendants'. Zero-energy primaries are harmless padding.
+
+    Random numbers are keyed per particle (v0.0.19): a primary's stream key is ``rkeys`` (uint64 (B,), e.g.
+    ``primary_keys``), or, without it, ``primary_keys`` of its content with a seed drawn from ``key``; each particle
+    draws from (its key, its step count) and a secondary's key follows from its parent's. So a primary's deposits are
+    the same set whatever else is in the call (as long as nothing overflows the buffers; ``lost_mev`` says if it
+    did), in any order. Only the "urban" fluctuation model still draws from ``key`` per step."""
     dt = tb.dlnt.dtype
     n, m = cfg.n_cap, cfg.m_cap
     e = jnp.atleast_1d(jnp.asarray(energy_mev, dt))
     nb = e.shape[0]
     d0 = jnp.broadcast_to(jnp.asarray(direction, dt), (nb, 3))
     d0 = d0 / jnp.linalg.norm(d0, axis=1, keepdims=True)
-    pr = Primaries(jnp.broadcast_to(jnp.asarray(primary, jnp.int32), (nb,)), e,
-                   jnp.broadcast_to(jnp.asarray(vertex_mm, dt), (nb, 3)), d0)
+    v0 = jnp.broadcast_to(jnp.asarray(vertex_mm, dt), (nb, 3))
+    if rkeys is None:
+        seed = jax.random.bits(key, (), jnp.uint64)
+        rkeys = primary_keys(seed, e, v0, d0, xp=jnp)
+    pr = Primaries(jnp.broadcast_to(jnp.asarray(primary, jnp.int32), (nb,)), e, v0, d0,
+                   jnp.asarray(rkeys, jnp.uint64).reshape(nb))
     dep = Deposits(jnp.zeros((m, 3), dt), jnp.zeros((m,), dt), jnp.zeros((m,), dt), jnp.zeros((m, 3), dt),
                    jnp.zeros((m,), dt), jnp.full((m,), -1, jnp.int32), jnp.full((m,), -1, jnp.int32),
                    jnp.zeros((m,), jnp.int32), jnp.array(0, jnp.int32), jnp.zeros((nb,), dt), jnp.zeros((nb,), dt),
@@ -610,7 +662,8 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
                    jnp.array(0, jnp.int32))
     st = State(jnp.full((n,), DEAD, jnp.int32), jnp.zeros((n,), dt), jnp.zeros((n, 3), dt),
                jnp.zeros((n, 3), dt).at[:, 2].set(1.0), jnp.zeros((n,), dt), jnp.full((n,), -1, jnp.int32),
-               jnp.zeros((n,), jnp.int32), jnp.array(0, jnp.int32), jnp.array(0, jnp.int32), dep, key)
+               jnp.zeros((n,), jnp.int32), jnp.array(0, jnp.int32), jnp.array(0, jnp.int32), dep, key,
+               jnp.zeros((n,), jnp.uint64), jnp.zeros((n,), jnp.uint64))
     st = lax.while_loop(lambda s: (jnp.any(s.kind >= 0) | (s.q < nb)) & (s.dep.iters < cfg.max_iter),
                         lambda s: _step(tb, cfg, _inject(cfg, pr, s)), st)
     # anything still alive (or never started) at max_iter counts as lost
@@ -633,8 +686,9 @@ def make_shower_fn(tb: Tables, cfg: Config):
 
 
 def make_showers_fn(tb: Tables, cfg: Config):
-    """jit-compiled ``(key, energies (B,), vertices (B, 3), directions (B, 3)) -> Deposits`` (B2; one compile per B)."""
-    return jax.jit(lambda key, e, v, d: showers(tb, cfg, key, e, v, d))
+    """jit-compiled ``(key, energies (B,), vertices (B, 3), directions (B, 3), rkeys=None) -> Deposits`` (B2; one
+    compile per B); ``rkeys``: the primaries' uint64 stream keys (``primary_keys``), else derived from ``key``."""
+    return jax.jit(lambda key, e, v, d, rkeys=None: showers(tb, cfg, key, e, v, d, rkeys=rkeys))
 
 
 def split_events(dep: Deposits, nb: int):
