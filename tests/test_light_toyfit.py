@@ -24,8 +24,10 @@ def jacobian(theta):
 def test_asimov_fit_returns_truth():
     truth = np.array([0.97, 1.05])
     est, err, res = fit_counts(expected, jacobian, expected(truth), [1.0, 1.0])
-    np.testing.assert_allclose(est, truth, rtol=1e-8)
     assert np.all(err > 0) and res.converged
+    # gauss_newton stops at a Newton decrement 0.5 g^T H^-1 g <= 1e-10, i.e. within ~sqrt(2e-10) = 1.4e-5 of the fit
+    # error of the optimum; an absolute rtol (1e-8 failed at 1.6e-7) does not follow from that stopping rule.
+    assert np.all(np.abs(est - truth) < 1e-4 * err)
 
 
 def test_closure_pulls():
