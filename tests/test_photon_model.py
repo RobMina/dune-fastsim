@@ -18,7 +18,11 @@ def test_rates_are_gammasecs():
     from hepsimkernels import gammasec
 
     h = em.build_tables(**SMALL)
-    k = np.exp(h.lnk0 + h.dlnk * np.arange(len(h.sig_compton)))
+    import inspect
+
+    par = inspect.signature(em.build_tables).parameters
+    kmin, tmax = (SMALL.get(n, par[n].default) for n in ("k_min", "t_max"))
+    k = np.geomspace(kmin, tmax, len(h.sig_compton))  # build_tables' own nodes (exp(lnk0 + i dlnk) differs by ~1e-9)
     np.testing.assert_allclose(h.sig_compton, gammasec.compton_rate_per_mm(em.lar_material(), k), rtol=1e-9)
     np.testing.assert_allclose(h.sig_pair, gammasec.conv_rate_per_mm(em.lar_material(), k), rtol=1e-9)
     old = em.build_tables(photon_xs="legacy", **SMALL)
