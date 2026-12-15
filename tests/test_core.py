@@ -17,8 +17,29 @@ def test_dtype_default_and_fail_closed(monkeypatch):
 
 
 def test_profile_stand_in():
-    p = profile.install()
-    assert p.name == "dune" and p.dtype_env == "DUNE_DEVICE_FLOAT"
+    try:
+        from hepsimlib import profile as hp
+    except ImportError:
+        hp = None
+    previous = hp.current() if hp is not None and hasattr(hp, "current") else None
+    try:
+        p = profile.install()
+        assert p.name == "dune" and p.dtype_env == "DUNE_DEVICE_FLOAT"
+    finally:
+        if previous is not None:  # install() is process-wide: do not leak it into later tests
+            hp.configure(previous)
+
+
+def test_dune_profile_accepts_the_shared_libraries_data():
+    """hepsimlib checks every library file against the current profile: hepsimkernels' own tables (subsystem
+    "core") must load under the dune profile, or option B's tables fail once the profile is installed."""
+    hp = pytest.importorskip("hepsimlib.profile")
+    pytest.importorskip("hepsimkernels")
+    from hepsimkernels import ebrem
+    from hepsimlib.library import store
+
+    with hp.using(hp.Profile(**profile.DUNE_PROFILE_KW)):
+        store.load(ebrem.DATA)
 
 
 def test_site_env_rules(tmp_path, monkeypatch):
