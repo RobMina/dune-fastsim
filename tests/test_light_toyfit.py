@@ -34,6 +34,7 @@ def test_closure_pulls():
     truth = np.array([0.97, 1.05])
     cl = closure(lambda th, rng: rng.poisson(expected(th)).astype(float),
                  lambda d: fit_counts(expected, jacobian, d, [1.0, 1.0])[:2], truth, range(200))
+    assert not cl.failures and cl.n == 200  # closure catches fit exceptions: survivors alone could pass
     pulls = (cl.estimates - cl.truth) / cl.errors
     assert np.all(np.abs(pulls.mean(0)) < 4 / np.sqrt(200))
     assert np.all(np.abs(pulls.std(0, ddof=1) - 1) < 0.15)
