@@ -35,7 +35,7 @@ def option_b_events(ref_path, n, seed=0, b_dtype="float64"):
 
     vtx, direc, ke = C.primaries(ref_path)
     jdt = jax.numpy.float64 if b_dtype == "float64" else jax.numpy.float32
-    with jax.enable_x64(b_dtype == "float64"):
+    with jax.enable_x64(True):  # option B's uint64 stream keys; the floats stay in b_dtype
         fb = cs.make_showers_fn(cs.device_tables(em.build_tables(), jdt),
                                 cs.Config(n_cap=16384, m_cap=1 << 20, fill=0.15))
         key = jax.random.PRNGKey(seed)

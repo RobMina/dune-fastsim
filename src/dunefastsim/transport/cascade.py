@@ -384,7 +384,7 @@ def primary_keys(seed: int, energy_mev, vertex_mm, direction, xp=None):
     e = xp.asarray(energy_mev, xp.float64).reshape(-1)
     v = xp.asarray(vertex_mm, xp.float64).reshape(-1, 3)
     d = xp.asarray(direction, xp.float64).reshape(-1, 3)
-    seed = np.uint64(seed) if xp is np else xp.asarray(seed, xp.uint64)  # traced inside jit (showers without rkeys)
+    seed = np.uint64(seed) if xp is np else xp.asarray(seed, xp.uint64)  # may be traced inside jit
     return row_keys([e, v[:, 0], v[:, 1], v[:, 2], d[:, 0], d[:, 1], d[:, 2]], seed=seed, xp=xp)
 
 
@@ -682,10 +682,14 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     primary's id is lower than any of its descendants'. Zero-energy primaries are harmless padding.
 
     Random numbers are keyed per particle (v0.0.19): a primary's stream key is ``rkeys`` (uint64 (B,), e.g.
-    ``primary_keys``), or, without it, ``primary_keys`` of its content with a seed drawn from ``key``; each particle
-    draws from (its key, its step count) and a secondary's key follows from its parent's. So a primary's deposits are
-    the same set whatever else is in the call (as long as nothing overflows the buffers; ``lost_mev`` says if it
-    did), in any order. Only the "urban" fluctuation model still draws from ``key`` per step."""
+    ``primary_keys``); each particle draws from (its key, its step count) and a secondary's key follows from its
+    parent's. With ``primary_keys``, a primary's deposits are the same set whatever else is in the call (as long as
+    nothing overflows the buffers; ``lost_mev`` says if it did), in any order. Without ``rkeys``, lane i's key comes
+    from ``key`` and i, so identical primaries in one call still get independent showers (as before v0.0.19). Only the
+    "urban" fluctuation model still draws from ``key`` per step. The uint64 keys need ``jax_enable_x64``; the floats
+    stay in the tables' dtype."""
+    if not jax.config.jax_enable_x64:
+        raise RuntimeError("option B's keyed streams are uint64: enable jax_enable_x64 (float32 tables stay float32)")
     dt = tb.dlnt.dtype
     n, m = cfg.n_cap, cfg.m_cap
     e = jnp.atleast_1d(jnp.asarray(energy_mev, dt))
@@ -694,8 +698,10 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     d0 = d0 / jnp.linalg.norm(d0, axis=1, keepdims=True)
     v0 = jnp.broadcast_to(jnp.asarray(vertex_mm, dt), (nb, 3))
     if rkeys is None:
+        from hepsimkernels.device.rng import splitmix64
+
         seed = jax.random.bits(key, (), jnp.uint64)
-        rkeys = primary_keys(seed, e, v0, d0, xp=jnp)
+        rkeys = splitmix64(seed ^ splitmix64(jnp.arange(nb, dtype=jnp.uint64), jnp), jnp)
     pr = Primaries(jnp.broadcast_to(jnp.asarray(primary, jnp.int32), (nb,)), e, v0, d0,
                    jnp.asarray(rkeys, jnp.uint64).reshape(nb))
     dep = Deposits(jnp.zeros((m, 3), dt), jnp.zeros((m,), dt), jnp.zeros((m,), dt), jnp.zeros((m, 3), dt),
@@ -730,7 +736,7 @@ def make_shower_fn(tb: Tables, cfg: Config):
 
 def make_showers_fn(tb: Tables, cfg: Config):
     """jit-compiled ``(key, energies (B,), vertices (B, 3), directions (B, 3), rkeys=None) -> Deposits`` (B2; one
-    compile per B); ``rkeys``: the primaries' uint64 stream keys (``primary_keys``), else derived from ``key``."""
+    compile per B); ``rkeys``: the primaries' uint64 stream keys (``primary_keys``), else from ``key`` and the lane."""
     return jax.jit(lambda key, e, v, d, rkeys=None: showers(tb, cfg, key, e, v, d, rkeys=rkeys))
 
 
