@@ -178,19 +178,10 @@ def _range_inverse(tb, pos, r):
 
 
 # ------------------------------------------------------------------------------------------------------- geometry
-def _rotate(d, cost, phi):
-    """Rotate unit vectors d (lanes, 3) by polar angle acos(cost) and azimuth phi about themselves."""
-    sint = jnp.sqrt(jnp.clip(1.0 - cost * cost, 0.0, 1.0))
-    helper = jnp.where(jnp.abs(d[:, 2:3]) < 0.9, jnp.array([0.0, 0.0, 1.0], d.dtype), jnp.array([1.0, 0.0, 0.0], d.dtype))
-    e1 = jnp.cross(d, helper)
-    e1 = e1 / jnp.linalg.norm(e1, axis=1, keepdims=True)
-    e2 = jnp.cross(d, e1)
-    out = cost[:, None] * d + sint[:, None] * (jnp.cos(phi)[:, None] * e1 + jnp.sin(phi)[:, None] * e2)
-    return out / jnp.linalg.norm(out, axis=1, keepdims=True)
-
-
 def _rotate_u(d, u, phi):
-    """_rotate by u = 1 - cos(theta), with sin(theta) from u (keeps tiny angles in float32)."""
+    """Rotate unit vectors d (lanes, 3) by the polar angle with u = 1 - cos(theta) and azimuth phi about themselves.
+    sin(theta) comes from u, never through a cosine: in float32 a cosine rounds to 1 below theta ~ 2.4e-4 rad, which
+    would set brem, pair and Compton angles of GeV particles to zero (every direction in the cascade goes through u)."""
     u = jnp.clip(u, 0.0, 2.0)
     sint = jnp.sqrt(u * (2.0 - u))
     helper = jnp.where(jnp.abs(d[:, 2:3]) < 0.9, jnp.array([0.0, 0.0, 1.0], d.dtype), jnp.array([1.0, 0.0, 0.0], d.dtype))
@@ -297,13 +288,14 @@ def _annihilate_in_flight(T, d, n):
     return e1, dir1, e2, dir2
 
 
-def _tsai_cos(T, r1, r2, r3):
-    """Geant4's modified Tsai polar angle for a lepton of kinetic energy T (G4ModifiedTsai::SampleCosTheta): u =
-    -ln(r1 r2) a, a = 1.6 with probability 0.25 else 1.6/3, capped at u_max = 2 (1 + T/m); cos = 1 - 2 u^2/u_max^2."""
+def _tsai_omc(T, r1, r2, r3):
+    """1 - cos of Geant4's modified Tsai polar angle for a lepton of kinetic energy T (G4ModifiedTsai::SampleCosTheta):
+    u = -ln(r1 r2) a, a = 1.6 with probability 0.25 else 1.6/3, capped at u_max = 2 (1 + T/m); cos = 1 - 2 u^2/u_max^2.
+    Returned as 1 - cos = 2 u^2 / u_max^2 (theta ~ 1/gamma: a float32 cosine rounds to 1 above ~2 GeV)."""
     umax = 2.0 * (1.0 + T / ME)
     u = -jnp.log(r1 * r2) * jnp.where(r3 < 0.25, 1.6, 1.6 / 3.0)
     u = jnp.minimum(u, umax)
-    return 1.0 - 2.0 * u * u / (umax * umax)
+    return 2.0 * u * u / (umax * umax)
 
 
 def _isotropic(u1, u2):
@@ -415,6 +407,9 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     cos_d = jnp.sqrt(jnp.clip(w_d * (Tp + 2 * ME) / (Tp * (w_d + 2 * ME)), 0.0, 1.0))
     T_left = jnp.maximum(Tp - w_d, 1e-9)
     cos_p = jnp.sqrt(jnp.clip(T_left * (Tp + 2 * ME) / (Tp * (T_left + 2 * ME)), 0.0, 1.0))
+    # 1 - cos without the cancellation: sin^2 = 1 - cos^2 in closed form, 1 - cos = sin^2 / (1 + cos)
+    omc_d = jnp.clip(2 * ME * T_left / (Tp * (w_d + 2 * ME)), 0.0, 1.0) / (1.0 + cos_d)
+    omc_p = jnp.clip(2 * ME * w_d / (Tp * (T_left + 2 * ME)), 0.0, 1.0) / (1.0 + cos_p)
     phi_d = 2.0 * jnp.pi * u[:, 3]
     # multiple scattering over the step, at the mean energy
     Tm = 0.5 * (T + T_post)
@@ -429,21 +424,21 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         a_scr = jnp.exp(jnp.interp(lnq, tb.wentzel_lnq, tb.wentzel_lna))
         uw = u[:, 10]
         one_minus = jnp.clip(2.0 * a_scr * uw / (1.0 - uw + a_scr), 0.0, 2.0)
-        d_msc = _rotate(d, 1.0 - one_minus, 2.0 * jnp.pi * u[:, 11])
+        d_msc = _rotate_u(d, one_minus, 2.0 * jnp.pi * u[:, 11])
     elif cfg.msc == "gauss":  # diagnostic: all-soft, u exponential (2D Gaussian in angle) with the same mean as wentzel
         lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt))
         q = -jnp.expm1(-jnp.maximum(s, 1e-12) / lam)
         one_minus = jnp.clip(-q * jnp.log(jnp.maximum(u[:, 10], 1e-30)), 0.0, 2.0)
-        d_msc = _rotate(d, 1.0 - one_minus, 2.0 * jnp.pi * u[:, 11])
+        d_msc = _rotate_u(d, one_minus, 2.0 * jnp.pi * u[:, 11])
     else:
         xs = jnp.maximum(s, 1e-9) / tb.x0_mm
         theta0 = 13.6 / (beta * pc) * jnp.sqrt(xs) * jnp.maximum(1.0 + 0.038 * jnp.log(xs / beta ** 2), 0.1)
         thx, thy = theta0 * z[:, 0], theta0 * z[:, 1]
         th = jnp.minimum(jnp.sqrt(thx * thx + thy * thy), jnp.pi)
-        d_msc = _rotate(d, jnp.cos(th), jnp.arctan2(thy, thx))
+        d_msc = _rotate_u(d, 2.0 * jnp.sin(0.5 * th) ** 2, jnp.arctan2(thy, thx))
     chord = 0.5 * (d + d_msc)  # mean direction: lateral displacement and path-length correction
     T_after = jnp.where(is_brem, T_post - k_b, jnp.where(is_delta, T_post - w_d, T_post))
-    d_after = jnp.where(is_delta[:, None], _rotate(d_msc, cos_p, phi_d), d_msc)
+    d_after = jnp.where(is_delta[:, None], _rotate_u(d_msc, omc_p, phi_d), d_msc)
     x_after = x + chord * s[:, None]
     # a lane that emitted a secondary this step keeps its particle alive one more step, so a positron never needs
     # three secondary slots (emission + two annihilation photons) at once
@@ -472,9 +467,9 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     k_out = eps_c * T
     T_ce = T - k_out
     kap = T / ME
-    cos_g = jnp.clip(1.0 - (1.0 - eps_c) / (kap * jnp.maximum(eps_c, 1e-12)), -1.0, 1.0)
+    omc_g = jnp.clip((1.0 - eps_c) / (kap * jnp.maximum(eps_c, 1e-12)), 0.0, 2.0)  # 1 - cos of the Compton photon
     phi_g = 2.0 * jnp.pi * u[:, 7]
-    d_g = _rotate(d, cos_g, phi_g)
+    d_g = _rotate_u(d, omc_g, phi_g)
     pe = T[:, None] * d - k_out[:, None] * d_g
     d_ce = pe / jnp.maximum(jnp.linalg.norm(pe, axis=1, keepdims=True), 1e-30)
     eps_p = _lin2(tb.pair_q, tb.lnk0, tb.dlnk, lnk, u[:, 6])
@@ -531,13 +526,13 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     k1 = jnp.where(is_brem | annih | is_ann, GAMMA, E_MINUS)
     T1 = jnp.where(is_brem, k_b, jnp.where(is_delta, w_d, jnp.where(is_comp, T_ce, jnp.where(is_pair, T_pm,
                    jnp.where(is_ann, ea1, ME)))))
-    d1 = jnp.where(is_delta[:, None], _rotate(d_msc, cos_d, phi_d + jnp.pi),
+    d1 = jnp.where(is_delta[:, None], _rotate_u(d_msc, omc_d, phi_d + jnp.pi),
                    jnp.where(is_comp[:, None], d_ce, jnp.where(annih[:, None], iso, d)))
     if cfg.tsai_angles:
-        d_brem = _rotate(d_msc, _tsai_cos(T_post, u[:, 12], u[:, 13], u[:, 14]), 2.0 * jnp.pi * u[:, 15])
+        d_brem = _rotate_u(d_msc, _tsai_omc(T_post, u[:, 12], u[:, 13], u[:, 14]), 2.0 * jnp.pi * u[:, 15])
         phi_pair = 2.0 * jnp.pi * u[:, 15]
-        d_pm = _rotate(d, _tsai_cos(T_pm, u[:, 12], u[:, 13], u[:, 14]), phi_pair)
-        d_pp = _rotate(d, _tsai_cos(T_pp, u[:, 16], u[:, 17], u[:, 10]), phi_pair + jnp.pi)  # photon lanes: u10 free
+        d_pm = _rotate_u(d, _tsai_omc(T_pm, u[:, 12], u[:, 13], u[:, 14]), phi_pair)
+        d_pp = _rotate_u(d, _tsai_omc(T_pp, u[:, 16], u[:, 17], u[:, 10]), phi_pair + jnp.pi)  # photon lanes: u10 free
     else:
         d_brem, d_pm, d_pp = d_msc, d, d
     d1 = jnp.where(is_brem[:, None], d_brem, jnp.where(is_pair[:, None], d_pm, jnp.where(is_ann[:, None], da1, d1)))
