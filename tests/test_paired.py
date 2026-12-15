@@ -17,12 +17,21 @@ def test_proportional_arms_have_zero_error():
     assert rep["energy"]["ratio"] == pytest.approx(1.0)
 
 
-def test_per_mev_jackknife_matches_spread():
+def test_per_mev_jackknife_is_the_paired_delta_method_error():
+    """Shared primaries: the arms see the same energies and a large common fluctuation (10 %), plus small independent
+    ones (1 %). The jackknife must match the delta-method error of the paired influence values (the two agree to
+    O(1/n)), and pairing must remove the common part (an unpaired error would be ~10x larger)."""
     rng = np.random.default_rng(0)
     n = 4000
-    e_ref, e_cand = rng.uniform(500, 1000, n), rng.uniform(500, 1000, n)
-    l_ref = 7000 * e_ref * rng.normal(1, 0.05, n)
-    l_cand = 6950 * e_cand * rng.normal(1, 0.05, n)
+    e_ref = rng.uniform(500, 1000, n)
+    e_cand = e_ref * rng.normal(1, 0.002, n)
+    common = rng.normal(0, 0.10, n)
+    l_ref = 7000 * e_ref * (1 + common + rng.normal(0, 0.01, n))
+    l_cand = 6950 * e_cand * (1 + common + rng.normal(0, 0.01, n))
     r = per_unit(l_ref, e_ref, l_cand, e_cand)
-    assert r["ratio"] == pytest.approx(6950 / 7000, rel=3e-3)
-    assert r["ratio_se"] == pytest.approx(0.05 * np.sqrt(2) / np.sqrt(n), rel=0.2)
+    big_r = (l_cand.sum() / e_cand.sum()) / (l_ref.sum() / e_ref.sum())
+    z = l_cand / l_cand.sum() - e_cand / e_cand.sum() - l_ref / l_ref.sum() + e_ref / e_ref.sum()
+    delta = big_r * np.sqrt(n * z.var(ddof=1))
+    assert r["ratio"] == pytest.approx(big_r, rel=1e-12)
+    assert r["ratio_se"] == pytest.approx(delta, rel=0.02)
+    assert r["ratio_se"] < 0.3 * big_r * 0.10 * np.sqrt(2 / n)
