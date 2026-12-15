@@ -85,32 +85,35 @@ class Tables(NamedTuple):
     tcut: jax.Array
     kcut: jax.Array
     x0_mm: jax.Array
-    mc: tuple  # hepsimkernels.eloss_jax.MatConsts of liquid argon (fluctuation constants)
-    gam: object = None  # hepsimkernels.gammasec_jax.GamTable of liquid argon (photon_model "gammasec")
+    mc: tuple  # hepsimkernels.eloss_jax.MatConsts of the tables' material (fluctuation constants)
+    gam: object = None  # hepsimkernels.gammasec_jax.GamTable of the tables' material (photon_model "gammasec")
+    msc_z: jax.Array = 18.0  # nuclear charge of the mixed scattering's element (HostTables.msc_z)
 
 
 def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
     f = lambda a: jnp.asarray(a, dtype)  # noqa: E731
     from hepsimkernels import eloss_jax
 
-    from dunefastsim.transport.emphysics import lar_material
+    from dunefastsim.transport.emphysics import material
 
-    mc = eloss_jax.consts(lar_material())
+    mat = material(h.material)
+    mc = eloss_jax.consts(mat)
     mc = type(mc)(*(f(v) for v in mc))
     return Tables(f(h.lnt0), f(h.dlnt), f(h.t_nodes), f(h.dedx), f(h.rng), f(h.sig_brem), f(h.sig_delta),
                   f(h.sig_annih), f(h.brem_q), f(h.delta_q), f(h.lam1), f(h.msc_k), f(h.msc_s), f(h.msc_ue),
                   f(h.msc_env), f(h.mott_coef), f(h.msc_ffa), f(h.wentzel_lnq), f(h.wentzel_lna), f(h.lnk0), f(h.dlnk),
                   f(h.sig_compton), f(h.sig_pair), f(h.sig_photo), f(h.sig_pnuc), f(h.compton_q), f(h.pair_q), f(h.tcut), f(h.kcut), f(h.x0_mm), mc,
-                  _gamtable(dtype))
+                  _gamtable(dtype, mat), f(h.msc_z))
 
 
-def _gamtable(dtype):
-    """hepsimkernels.gammasec_jax's tables for liquid argon (its sample_conv reads the element data from them)."""
+def _gamtable(dtype, mat=None):
+    """hepsimkernels.gammasec_jax's tables for the material (default liquid argon; its sample_conv reads the element
+    data from them)."""
     from hepsimkernels import gammasec_jax
 
     from dunefastsim.transport.emphysics import lar_material
 
-    return gammasec_jax.table([lar_material()])
+    return gammasec_jax.table([lar_material() if mat is None else mat])
 
 
 def _gammasec(tb, step_key, T, d, gamma):
@@ -257,7 +260,7 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
     ue = jnp.clip(_e_tab(tb.msc_ue, pos, lnt, tb.lnt0, tb.dlnt), 0.0, 2.0)
     env = jnp.maximum(_e_tab(tb.msc_env, pos, lnt, tb.lnt0, tb.dlnt), 1e-6)
     lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, lnt, tb.lnt0, tb.dlnt))
-    zz = 18.0
+    zz = tb.msc_z
     s = jnp.maximum(s, 1e-12)
     # boundary: Rutherford rate of collisions above u_c = min(Sigma_1 / C1, mu_max / s)
     rate = jnp.minimum(1.0 / (cfg.msc_c1 * lam), cfg.msc_mu_max / s)
