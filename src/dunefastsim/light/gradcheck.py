@@ -16,8 +16,9 @@ recombination parameters and drift field as keys (``jaxtpc/recomb/<field>``: the
 and ``field_strength_Vcm`` for ND-LAr): their derivatives run through JAXTPC's recombination into lumen's step
 energies, the coupled Q/L gradient decision 6 (a) asks for.
 
-Seed 0 of every key is also checked with hepsimlib.testing.gradcheck.check_gradient (its float32 tolerance and rounding
-floor, at h = 1/128, random choices held): ``hepsimlib_check`` in the report, ``error`` <= 1 passes.
+Seed 0 of every lumen key is also checked with hepsimlib.testing.gradcheck.check_gradient (its float32 tolerance and
+rounding floor, at h = 1/128, random choices held): ``hepsimlib_check`` in the report, ``error`` <= 1 passes. For the
+JAXTPC keys the check runs on the deterministic JAXTPC photon total (``jaxtpc_photons.hepsimlib_check``).
 
 CLI: python -m dunefastsim.light.gradcheck steps.h5 --detector dune_ndlar.lumen --config ndlar.yaml --out grad.json
      [--event 0] [--samples 65536] [--seeds 4] [--keys K1,K2,...] [--source yield|jaxtpc]
@@ -48,6 +49,16 @@ def base_scale(params, key, hmax: float) -> float:
     hi = params.info(key).range[1]
     vmax = float(values(params[key]).max())
     return 1.0 if vmax * (1 + hmax) <= hi else 0.9 * hi / vmax / (1 + hmax)
+
+
+def _hepsimlib_check(fn, x0, slope) -> dict:
+    """hepsimlib.testing.gradcheck.check_gradient of a scalar fn(x[0]) at x0 against the forward-mode slope: its
+    float32 tolerance and rounding floor at h = 1/128; ``error`` <= 1 passes."""
+    from hepsimlib.testing.gradcheck import check_gradient
+
+    rep = check_gradient(fn, np.array([float(x0)]), grad=np.array([float(slope)]), dtype=np.float32, rel_step=1 / 128)
+    return {"error": float(rep.error[0]), "passes": bool(rep.error[0] <= 1.0), "fd": float(rep.fd[0]),
+            "step": float(rep.step[0])}
 
 
 def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys=KEYS, steps=STEPS, log=print,
@@ -139,13 +150,9 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
                         - float(total({**base, k: base[k] - h}, seed, ref))) / (2 * h) for h in steps]
                 rel = [(fd - slope) / abs(slope) for fd in fds]
                 row = {"seed": seed, "value": val, "d_dscale": slope, "fd": fds, "fd_rel": rel, "jvp_s": t_jvp}
-                if seed == 0:  # hepsimlib's check: its float32 tolerance and rounding floor, at h = 1/128
-                    from hepsimlib.testing.gradcheck import check_gradient
-
-                    rep = check_gradient(lambda x: total({**base, k: x[0]}, seed, ref), np.array([float(base[k])]),
-                                         grad=np.array([slope]), dtype=np.float32, rel_step=1 / 128)
-                    row["hepsimlib_check"] = {"error": float(rep.error[0]), "passes": bool(rep.error[0] <= 1.0),
-                                              "fd": float(rep.fd[0]), "step": float(rep.step[0])}
+                if seed == 0 and not k.startswith("jaxtpc/"):  # hepsimlib's check (JAXTPC keys: below)
+                    chain = lambda x: total({**base, k: x[0]}, seed, ref)  # noqa: B023, E731
+                    row["hepsimlib_check"] = _hepsimlib_check(chain, base[k], slope)
                 rows.append(row)
                 log(f"{k} seed {seed}: {val:.5g} pe, d/ds {slope:.5g}; finite differences "
                     + ", ".join(f"h=1/{round(1 / h)} {r:+.1e}" for h, r in zip(steps, rel, strict=True)))
@@ -166,6 +173,10 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
                 pfd = [(float(ph(base[k] + h)) - float(ph(base[k] - h))) / (2 * h) for h in steps]
                 report["keys"][k]["jaxtpc_photons"] = {"value": float(pv), "d_dscale": float(pd), "fd": pfd,
                                                        "fd_rel": [(x - float(pd)) / abs(float(pd)) for x in pfd]}
+                # hepsimlib's check on this deterministic function: a single seed's chain differences are noise
+                # (up to +-100 % per seed in v0.0.19's first run), so it is not applied to the chain for these keys.
+                report["keys"][k]["jaxtpc_photons"]["hepsimlib_check"] = _hepsimlib_check(
+                    lambda x: ph(x[0]), base[k], float(pd))  # noqa: B023
                 log(f"{k}: JAXTPC photons {float(pv):.6g}, d/ds {float(pd):.6g}; finite differences "
                     + ", ".join(f"h=1/{round(1 / h)} {(x - float(pd)) / abs(float(pd)):+.1e}"
                                 for h, x in zip(steps, pfd, strict=True)))
