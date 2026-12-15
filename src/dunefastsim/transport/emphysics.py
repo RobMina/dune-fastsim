@@ -133,9 +133,19 @@ def coulomb_fc(z=Z_AR):
     return a2 * (1.0 / (1.0 + a2) + 0.20206 - 0.0369 * a2 + 0.0083 * a2 ** 2 - 0.002 * a2 ** 3)
 
 
+# Tsai's L_rad, L'_rad for Z = 1..4 (Rev. Mod. Phys. 46 (1974) 815, table B.2; Thomas-Fermi-Dirac above Z = 4)
+_LRAD_LIGHT = {1: (5.31, 6.144), 2: (4.79, 5.621), 3: (4.74, 5.805), 4: (4.71, 5.924)}
+
+
+def _lrad(z):
+    if z in _LRAD_LIGHT:
+        return _LRAD_LIGHT[z]
+    return np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+
+
 def radiation_length_g_cm2(z=Z_AR, a=A_AR):
     """Tsai's radiation length: 1/X0 = 4 alpha r_e^2 N_A/A [Z^2 (L_rad - f_c) + Z L'_rad]."""
-    l_rad, l_rad_p = np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+    l_rad, l_rad_p = _lrad(z)
     re_cm = RE_MM / 10.0
     inv = 4 * ALPHA * re_cm ** 2 * N_A / a * (z * z * (l_rad - coulomb_fc(z)) + z * l_rad_p)
     return 1.0 / inv
@@ -148,7 +158,7 @@ def tsai_dsigma_dk(k, t, z=Z_AR, n_e=N_E_MM3):
     k = np.asarray(k, float)
     etot = t + ME
     y = k / etot
-    l_rad, l_rad_p = np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+    l_rad, l_rad_p = _lrad(z)
     body = ((4 / 3 - 4 / 3 * y + y * y) * (z * z * (l_rad - coulomb_fc(z)) + z * l_rad_p)
             + (1 - y) * (z * z + z) / 9.0)
     kp2 = MIGDAL * n_e * etot ** 2
