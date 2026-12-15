@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-SUBSYSTEMS = ("ndlar", "pixel", "light", "beamline", "component")
+# "core": the shared libraries' own data (hepsimkernels ships its tables as subsystem "core"); hepsimlib validates
+# every library file against the current profile, so without it the dune profile refuses them.
+SUBSYSTEMS = ("ndlar", "pixel", "light", "beamline", "component", "core")
 
 DUNE_PROFILE_KW = dict(
     name="dune",
