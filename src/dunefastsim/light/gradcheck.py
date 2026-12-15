@@ -16,6 +16,9 @@ recombination parameters and drift field as keys (``jaxtpc/recomb/<field>``: the
 and ``field_strength_Vcm`` for ND-LAr): their derivatives run through JAXTPC's recombination into lumen's step
 energies, the coupled Q/L gradient decision 6 (a) asks for.
 
+Seed 0 of every key is also checked with hepsimlib.testing.gradcheck.check_gradient (its float32 tolerance and rounding
+floor, at h = 1/128, random choices held): ``hepsimlib_check`` in the report, ``error`` <= 1 passes.
+
 CLI: python -m dunefastsim.light.gradcheck steps.h5 --detector dune_ndlar.lumen --config ndlar.yaml --out grad.json
      [--event 0] [--samples 65536] [--seeds 4] [--keys K1,K2,...] [--source yield|jaxtpc]
 """
@@ -135,8 +138,15 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
                 fds = [(float(total({**base, k: base[k] + h}, seed, ref))
                         - float(total({**base, k: base[k] - h}, seed, ref))) / (2 * h) for h in steps]
                 rel = [(fd - slope) / abs(slope) for fd in fds]
-                rows.append({"seed": seed, "value": val, "d_dscale": slope, "fd": fds, "fd_rel": rel,
-                             "jvp_s": t_jvp})
+                row = {"seed": seed, "value": val, "d_dscale": slope, "fd": fds, "fd_rel": rel, "jvp_s": t_jvp}
+                if seed == 0:  # hepsimlib's check: its float32 tolerance and rounding floor, at h = 1/128
+                    from hepsimlib.testing.gradcheck import check_gradient
+
+                    rep = check_gradient(lambda x: total({**base, k: x[0]}, seed, ref), np.array([float(base[k])]),
+                                         grad=np.array([slope]), dtype=np.float32, rel_step=1 / 128)
+                    row["hepsimlib_check"] = {"error": float(rep.error[0]), "passes": bool(rep.error[0] <= 1.0),
+                                              "fd": float(rep.fd[0]), "step": float(rep.step[0])}
+                rows.append(row)
                 log(f"{k} seed {seed}: {val:.5g} pe, d/ds {slope:.5g}; finite differences "
                     + ", ".join(f"h=1/{round(1 / h)} {r:+.1e}" for h, r in zip(steps, rel, strict=True)))
             sl = np.array([r["d_dscale"] for r in rows])
