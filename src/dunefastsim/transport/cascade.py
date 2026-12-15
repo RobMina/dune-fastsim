@@ -348,7 +348,8 @@ def primary_keys(seed: int, energy_mev, vertex_mm, direction, xp=None):
     e = xp.asarray(energy_mev, xp.float64).reshape(-1)
     v = xp.asarray(vertex_mm, xp.float64).reshape(-1, 3)
     d = xp.asarray(direction, xp.float64).reshape(-1, 3)
-    return row_keys([e, v[:, 0], v[:, 1], v[:, 2], d[:, 0], d[:, 1], d[:, 2]], seed=np.uint64(seed), xp=xp)
+    seed = np.uint64(seed) if xp is np else xp.asarray(seed, xp.uint64)  # traced inside jit (showers without rkeys)
+    return row_keys([e, v[:, 0], v[:, 1], v[:, 2], d[:, 0], d[:, 1], d[:, 2]], seed=seed, xp=xp)
 
 
 def _isum(b):
