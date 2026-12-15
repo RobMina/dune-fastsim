@@ -1,0 +1,38 @@
+"""Option B's photons (v0.0.19): Compton and conversion rates and final states from hepsimkernels.gammasec (Geant4
+option 0); the previous tables stay selectable and conserve energy too."""
+
+import numpy as np
+import pytest
+
+jax = pytest.importorskip("jax")
+pytest.importorskip("hepsimkernels")
+import jax.numpy as jnp  # noqa: E402
+
+from dunefastsim.transport import cascade as cs  # noqa: E402
+from dunefastsim.transport import emphysics as em  # noqa: E402
+
+SMALL = dict(nt=61, nk=61, nc=33, nx=33)
+
+
+def test_rates_are_gammasecs():
+    from hepsimkernels import gammasec
+
+    h = em.build_tables(**SMALL)
+    k = np.exp(h.lnk0 + h.dlnk * np.arange(len(h.sig_compton)))
+    np.testing.assert_allclose(h.sig_compton, gammasec.compton_rate_per_mm(em.lar_material(), k), rtol=1e-9)
+    np.testing.assert_allclose(h.sig_pair, gammasec.conv_rate_per_mm(em.lar_material(), k), rtol=1e-9)
+    old = em.build_tables(photon_xs="legacy", **SMALL)
+    assert not np.allclose(old.sig_compton, h.sig_compton)  # Storm-Israel differs from the free-electron total
+
+
+@pytest.mark.parametrize("model", ["gammasec", "tables"])
+def test_photon_shower_conserves_energy(model):
+    with jax.enable_x64(True):
+        tb = cs.device_tables(em.build_tables(**SMALL), jnp.float64)
+        cfg = cs.Config(n_cap=4096, m_cap=1 << 17, fill=0.15, photon_model=model)
+        dep = cs.showers(tb, cfg, jax.random.PRNGKey(3), jnp.array([100.0, 3.0]), jnp.zeros((2, 3)),
+                         jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]), primary=cs.GAMMA)
+        n = int(dep.n)
+        total = float(np.asarray(dep.de)[:n].sum()) + float(np.asarray(dep.nuclear_mev).sum())
+        assert float(np.asarray(dep.lost_mev).sum()) == 0.0
+    assert np.isclose(total, 103.0, rtol=1e-8)

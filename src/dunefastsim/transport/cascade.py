@@ -86,6 +86,7 @@ class Tables(NamedTuple):
     kcut: jax.Array
     x0_mm: jax.Array
     mc: tuple  # hepsimkernels.eloss_jax.MatConsts of liquid argon (fluctuation constants)
+    gam: object = None  # hepsimkernels.gammasec_jax.GamTable of liquid argon (photon_model "gammasec")
 
 
 def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
@@ -99,7 +100,40 @@ def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
     return Tables(f(h.lnt0), f(h.dlnt), f(h.t_nodes), f(h.dedx), f(h.rng), f(h.sig_brem), f(h.sig_delta),
                   f(h.sig_annih), f(h.brem_q), f(h.delta_q), f(h.lam1), f(h.msc_k), f(h.msc_s), f(h.msc_ue),
                   f(h.msc_env), f(h.mott_coef), f(h.msc_ffa), f(h.wentzel_lnq), f(h.wentzel_lna), f(h.lnk0), f(h.dlnk),
-                  f(h.sig_compton), f(h.sig_pair), f(h.sig_photo), f(h.sig_pnuc), f(h.compton_q), f(h.pair_q), f(h.tcut), f(h.kcut), f(h.x0_mm), mc)
+                  f(h.sig_compton), f(h.sig_pair), f(h.sig_photo), f(h.sig_pnuc), f(h.compton_q), f(h.pair_q), f(h.tcut), f(h.kcut), f(h.x0_mm), mc,
+                  _gamtable(dtype))
+
+
+def _gamtable(dtype):
+    """hepsimkernels.gammasec_jax's tables for liquid argon (its sample_conv reads the element data from them)."""
+    from hepsimkernels import gammasec_jax
+
+    from dunefastsim.transport.emphysics import lar_material
+
+    return gammasec_jax.table([lar_material()])
+
+
+def _gammasec(tb, step_key, T, d, gamma):
+    """Compton and conversion final states of every lane from hepsimkernels.gammasec_jax (Geant4 11 option 0:
+    G4KleinNishinaCompton, G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key
+    (its stream's step key), so the keyed showers stay batch-invariant. Lanes that are not photons get placeholder
+    energies; their results are not used. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp)."""
+    from hepsimkernels import gammasec_jax as GJ
+
+    keys = jax.random.wrap_key_data(jnp.stack([(step_key >> jnp.uint64(32)).astype(jnp.uint32),
+                                               (step_key & jnp.uint64(0xFFFFFFFF)).astype(jnp.uint32)], -1))
+    ec = jnp.where(gamma, jnp.maximum(T, 1e-6), 1.0)
+    ep = jnp.where(gamma, jnp.maximum(T, 2.2 * ME), 10.0)  # conversion opens at 2 m_e
+    m0 = jnp.zeros((1,), jnp.int32)
+
+    def one(k, e_c, e_p, u):
+        kc, kp = jax.random.split(k)
+        c = GJ.sample_compton(kc, e_c[None], u[None])
+        p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
+        return (c["e_gamma"][0], c["dir_gamma"][0], c["ke_e"][0], c["dir_e"][0], p["ke_minus"][0], p["ke_plus"][0],
+                p["dir_minus"][0], p["dir_plus"][0])
+
+    return jax.vmap(one)(keys, ec, ep, d)
 
 
 class Config(NamedTuple):
@@ -122,6 +156,8 @@ class Config(NamedTuple):
     pnuc: bool = True  # photonuclear absorption (v0.0.10): the photon ends; part of its energy is deposited ...
     pnuc_visible: float = 0.2  # ... this fraction, where it is absorbed; the rest is invisible (nuclear_mev)
     tsai_angles: bool = True  # brem / pair angles (B1); False: collinear (B0)
+    photon_model: str = "gammasec"  # Compton and conversion final states: hepsimkernels.gammasec_jax (Geant4 option 0,
+    # v0.0.19) or "tables" (option B's own inverse-CDF tables and Tsai angles, up to v0.0.18)
     fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
 
 
@@ -510,6 +546,10 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     eps_p = _lin2(tb.pair_q, tb.lnk0, tb.dlnk, lnk, u[:, 6])
     T_pm = jnp.maximum(eps_p * T - ME, 0.0)
     T_pp = jnp.maximum((1.0 - eps_p) * T - ME, 0.0)
+    if cfg.photon_model == "gammasec":  # Geant4 option 0's final states (hepsimkernels.gammasec_jax), keyed per lane
+        k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(tb, step_key, T, d, gamma)
+    elif cfg.photon_model != "tables":
+        raise ValueError(f"photon_model: 'gammasec' or 'tables', got {cfg.photon_model!r}")
     t_after_g = st.t + s_g / C_MM_NS
 
     # ------------------------------------------------------------------ deposits (at most one per lane)
@@ -570,6 +610,8 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         d_pp = _rotate_u(d, _tsai_omc(T_pp, u[:, 16], u[:, 17], u[:, 10]), phi_pair + jnp.pi)  # photon lanes: u10 free
     else:
         d_brem, d_pm, d_pp = d_msc, d, d
+    if cfg.photon_model == "gammasec":
+        d_pm, d_pp = gs_pm, gs_pp
     d1 = jnp.where(is_brem[:, None], d_brem, jnp.where(is_pair[:, None], d_pm, jnp.where(is_ann[:, None], da1, d1)))
     x1 = jnp.where(charged[:, None], x_after, x_g)
     t1 = jnp.where(charged, t_after_c, t_after_g)

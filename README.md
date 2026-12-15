@@ -382,6 +382,12 @@ same whatever shares the buffer with it and in whatever order primaries enter (u
 runs that differ only in batching are paired event by event. The "urban" fluctuation model (not the default) still
 draws per call. The angle sampling (1 - cos throughout, v0.0.19 too) keeps GeV emission angles in float32.
 
+Photons (v0.0.19) follow Geant4's option 0 through hepsimkernels.gammasec: Compton (G4KleinNishinaCompton, Storm-Israel
+per-atom cross section, Butcher-Messel energy) and conversion (G4PairProductionRelModel, Butcher-Messel energy sharing,
+G4ModifiedTsai directions); option B's own tables (free-electron Klein-Nishina, its pair table) stay selectable as
+`Config(photon_model="tables")` with `build_tables(photon_xs="legacy")`. The photoelectric effect and photonuclear
+absorption are still option B's (argon EPICS2014 and its photonuclear table).
+
 ### Known issue: two ND-LAr layouts
 
 JAXTPC's `config/dune_ndlar_config.yaml` puts 5 modules across x and 7 along the beam (z). DUNE's ND hall geometry
