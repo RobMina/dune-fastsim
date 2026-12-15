@@ -1,5 +1,5 @@
 """Option B's emission angles in float32: every direction goes through 1 - cos(theta), so GeV angles (~1/gamma, below
-float32's cosine resolution sqrt(2 eps32) ~ 3.5e-4 rad) do not collapse to zero (cf. hep-simkernels #9)."""
+float32: a cosine rounds to 1 below theta = sqrt(eps32 / 2) ~ 2.4e-4 rad) do not collapse to zero (cf. hep-simkernels #9)."""
 
 import numpy as np
 import pytest

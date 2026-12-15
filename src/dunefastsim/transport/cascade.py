@@ -180,7 +180,7 @@ def _range_inverse(tb, pos, r):
 # ------------------------------------------------------------------------------------------------------- geometry
 def _rotate_u(d, u, phi):
     """Rotate unit vectors d (lanes, 3) by the polar angle with u = 1 - cos(theta) and azimuth phi about themselves.
-    sin(theta) comes from u, never through a cosine: in float32 a cosine rounds to 1 below theta ~ 3.5e-4 rad, which
+    sin(theta) comes from u, never through a cosine: in float32 a cosine rounds to 1 below theta ~ 2.4e-4 rad, which
     would set brem, pair and Compton angles of GeV particles to zero (every direction in the cascade goes through u)."""
     u = jnp.clip(u, 0.0, 2.0)
     sint = jnp.sqrt(u * (2.0 - u))
@@ -291,7 +291,7 @@ def _annihilate_in_flight(T, d, n):
 def _tsai_omc(T, r1, r2, r3):
     """1 - cos of Geant4's modified Tsai polar angle for a lepton of kinetic energy T (G4ModifiedTsai::SampleCosTheta):
     u = -ln(r1 r2) a, a = 1.6 with probability 0.25 else 1.6/3, capped at u_max = 2 (1 + T/m); cos = 1 - 2 u^2/u_max^2.
-    Returned as 1 - cos = 2 u^2 / u_max^2 (theta ~ 1/gamma is below float32's cosine resolution above ~1.5 GeV)."""
+    Returned as 1 - cos = 2 u^2 / u_max^2 (theta ~ 1/gamma: a float32 cosine rounds to 1 above ~2 GeV)."""
     umax = 2.0 * (1.0 + T / ME)
     u = -jnp.log(r1 * r2) * jnp.where(r3 < 0.25, 1.6, 1.6 / 3.0)
     u = jnp.minimum(u, umax)
