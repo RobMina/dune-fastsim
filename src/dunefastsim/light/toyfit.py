@@ -128,9 +128,11 @@ def run(ref_path, detector, config_yaml, events=(0, 1, 2, 3), keys=KEYS, truth=(
     asimov = expected(truth)
     obj = poisson(expected, asimov, jac=jacobian)
     terms = obj.terms(truth)
-    score = expected_score_zero(obj.value, truth, grad=lambda th: obj.terms(th).grad, info=terms.info, tol=1e-6)
+    # the gradient at the truth is already in terms (one Jacobian, not two)
+    score = expected_score_zero(obj.value, truth, grad=lambda th: terms.grad, info=terms.info, tol=1e-6)
     est, err = fit(asimov)
-    log(f"Asimov: score {score.grad}, decrement {score.decrement:.3g}, fit {est} +- {err} "
+    log(f"Asimov: score {'ok' if score.ok else 'FAILED'} {score.grad}, decrement {score.decrement:.3g}, "
+        f"fit {est} +- {err} "
         f"({time.perf_counter() - t0:.1f} s)")
 
     # toys: Poisson draws of an expectation simulated at the truth with other seeds
@@ -148,7 +150,8 @@ def run(ref_path, detector, config_yaml, events=(0, 1, 2, 3), keys=KEYS, truth=(
     return {"events": list(map(int, events)), "keys": list(keys), "truth": truth.tolist(), "samples": samples,
             "speed": "exact", "source": "JAXTPC photons per deposit", "min_pe": min_pe,
             "tile_events_kept": int(keep.sum()), "model_pe_at_nominal": float(mu0.sum()),
-            "asimov": {"score": np.asarray(score.grad).tolist(), "decrement": float(score.decrement),
+            "asimov": {"score_ok": bool(score.ok), "score": np.asarray(score.grad).tolist(),
+                       "decrement": float(score.decrement),
                        "estimate": np.asarray(est).tolist(), "error": np.asarray(err).tolist()},
             "closure": {"toys": n, "failures": cl.failures, "estimate_mean": cl.estimates.mean(0).tolist(),
                         "error_median": np.median(cl.errors, 0).tolist(), "pull_mean": pulls.mean(0).tolist(),
