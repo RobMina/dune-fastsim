@@ -385,6 +385,13 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
               if len(dedx) else None,
               "option_A_dedx_MeV_cm": pm.DEDX_MIP_MEV_CM,
               "t_edges_x0": T_EDGES.tolist(), "r_edges_rm": R_EDGES.tolist(), "bins": {}}
+    # per event, for statistical errors on the pooled quantities (pooled mean depth = sum(edep_t) / sum(edep)) and for
+    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth sum [MeV X0]
+    report["per_event"] = {"ke_mev": np.asarray(ke, float).tolist()}
+    for arm, rows in (("geant4", ref_rows), (f"option_{model}", a_rows)):
+        report["per_event"][arm] = {"edep_mev": [float(r["edep"]) for r in rows],
+                                    "edep_t_mev_x0": [float(r["edep"] * r["t_mean"]) if r["edep"] > 0 else 0.0
+                                                      for r in rows]}
     edges = list(E_BINS_MEV)
     for lo_e, hi_e in [(edges[0], edges[-1])] + list(zip(edges[:-1], edges[1:])):
         sel = np.where((ke >= lo_e) & (ke < hi_e))[0]
@@ -490,6 +497,8 @@ def main(argv=None) -> int:
     p.add_argument("--kcut", type=float, default=0.1,
                    help="option B: bremsstrahlung photon cut (MeV; the reference's is 0.00441638)")
     p.add_argument("--k-track", type=float, default=0.1, help="option B: photons below are absorbed in place (MeV)")
+    p.add_argument("--brem-high", default="ebrem_rel", choices=["ebrem_rel", "tsai"],
+                   help="option B: bremsstrahlung above 1 GeV (tsai: the tables up to v0.0.19)")
     p.add_argument("--gam-slots", type=int, default=1024,
                    help="option B: Compton / conversion final states on their own lanes, this many at a time (0: all lanes)")
     a = p.parse_args(argv)
@@ -501,9 +510,9 @@ def main(argv=None) -> int:
         b_cfg = cs.Config(n_cap=a.n_cap, m_cap=a.m_cap, fill=a.fill, s_max=a.s_max, fluctuate=not a.no_fluct,
                           fluct_model=a.fluct, k_track=a.k_track, gam_slots=a.gam_slots)
     b_tab = None
-    if a.model == "B" and (a.tcut, a.kcut) != (0.22, 0.1):
+    if a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
         from dunefastsim.transport import emphysics as em
-        b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut)
+        b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut, brem_high=a.brem_high)
     rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, model=a.model, b_config=b_cfg,
               b_tables=b_tab,
               b_batch=a.b_batch, b_budget_mev=1000.0 * a.b_budget_gev, b_edepsim_merge=not a.no_merge)
