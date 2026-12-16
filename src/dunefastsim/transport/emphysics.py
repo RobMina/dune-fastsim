@@ -1,12 +1,13 @@
 """Host-side (NumPy) electromagnetic physics for option B in liquid argon: cross sections and sampling tables.
 
-Electrons and positrons up to 1 GeV come from ``hepsimkernels`` (Geant4 11.3.2-matched kernels, validated in
-mu2e-fastsim against Geant4 and NIST ESTAR): Moller/Bhabha restricted loss and delta cross sections (``eioni``),
-Seltzer-Berger restricted radiative loss and photon cross sections (``ebrem``). Written here, from published formulas:
+Electrons and positrons come from ``hepsimkernels`` (Geant4 11.3.2-matched kernels, validated in mu2e-fastsim against
+Geant4 and NIST ESTAR): Moller/Bhabha restricted loss and delta cross sections (``eioni``), restricted radiative loss
+and photon cross sections (``ebrem``: Seltzer-Berger up to 1 GeV, G4eBremsstrahlungRelModel with the LPM effect above,
+from v0.0.20). Written here, from published formulas:
 
-- bremsstrahlung above 1 GeV (``ebrem`` refuses T > 1 GeV): Tsai's complete-screening cross section (Y.-S. Tsai, Rev.
-  Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the Ter-Mikaelian dielectric factor
-  1 / (1 + k_p^2 / k^2); LPM suppression is negligible in argon (E_LPM ~ 100 TeV);
+- bremsstrahlung above 1 GeV up to v0.0.19, kept as ``build_tables(brem_high="tsai")``: Tsai's complete-screening
+  cross section (Y.-S. Tsai, Rev. Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the
+  Ter-Mikaelian dielectric factor 1 / (1 + k_p^2 / k^2); Tsai's radiation length (``radiation_length_mm``);
 - Compton scattering on free electrons: Klein-Nishina;
 - pair production in the nuclear and electron fields: Bethe-Heitler with the Butcher-Messel screening functions
   Phi1, Phi2, the Davies-Bethe-Maximon Coulomb correction above 50 MeV and the electron-field term xi(Z) (the form
@@ -80,7 +81,7 @@ PE_AR_SIGMA_E3 = np.array([
 N_ATOM_MM3 = RHO_LAR * N_A / A_AR * 1e-3  # atoms per mm^3
 N_E_MM3 = Z_AR * N_ATOM_MM3
 
-T_SB_MAX = 1000.0  # hepsimkernels.ebrem's upper limit
+T_SB_MAX = 1000.0  # hepsimkernels.ebrem's Seltzer-Berger limit (ebrem_rel above)
 
 
 def lar_material():
@@ -146,7 +147,7 @@ def radiation_length_g_cm2(z=Z_AR, a=A_AR):
     return 1.0 / inv
 
 
-# ------------------------------------------------------------------------------------------- brem above 1 GeV (Tsai)
+# ---------------------------------------------------------------------------- brem above 1 GeV (Tsai, brem_high="tsai")
 def tsai_dsigma_dk(k, t, z=Z_AR, n_e=N_E_MM3):
     """Complete-screening bremsstrahlung dsigma/dk per atom [mm^2/MeV] with the dielectric factor of a medium of n_e
     electrons per mm^3; k < T."""
@@ -413,7 +414,7 @@ def _msc_stand_in(mat, z_, s_, k_, t_nodes, pos):
 
 
 def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002, nk=281, nc=129,
-                 nx=129, photon_xs="gammasec", material=None, photoelectric=None):
+                 nx=129, photon_xs="gammasec", material=None, photoelectric=None, brem_high="ebrem_rel"):
     """Tables for liquid argon (or ``material``) with delta production cut ``tcut`` and photon cut ``kcut`` (MeV).
 
     The Geant4 reference (DUNE ND production edep-sim settings, 500 um range cut) prints its LAr thresholds: e- 220.878
@@ -430,15 +431,20 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     "legacy": the free-electron Klein-Nishina total and option B's own pair table (up to v0.0.18), liquid argon only.
 
     material (B4, v0.0.20): a hepsimkernels Material (default option B's liquid argon, the GDML's LAr; the module
-    materials are
-    dunefastsim.transport.ndmaterials.get(<GDML name>)). Ionisation, bremsstrahlung (Seltzer-Berger; Tsai above 1 GeV
-    summed over the elements), multiple scattering, annihilation, Compton and conversion rates take the material's
-    elements; pair energy sharing samples the elements' Bethe-Heitler mixture; the mixed scattering of a compound is a
-    one-element stand-in (_msc_stand_in). photoelectric: a function (Z, k MeV) -> barn per atom for elements other
+    materials are dunefastsim.transport.ndmaterials.get(<GDML name>)). Ionisation, bremsstrahlung, multiple
+    scattering, annihilation, Compton and conversion rates take the material's elements; pair energy sharing samples
+    the elements' Bethe-Heitler mixture; the mixed scattering of a compound is a one-element stand-in
+    (_msc_stand_in). photoelectric: a function (Z, k MeV) -> barn per atom for elements other
     than argon (argon: option B's Livermore fit), e.g. from hepsimkernels.photoelectric; a material with other elements
     needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. With the material
     G4_lAr (1.396 g/cm3) the tables were v0.0.19's to the last bit; v0.0.20's liquid argon is the GDML's (1.400 g/cm3,
-    Geant4's computed density effect), so its tables changed."""
+    Geant4's computed density effect), so its tables changed.
+
+    brem_high "ebrem_rel" (default, v0.0.20): above 1 GeV bremsstrahlung is Geant4's second model,
+    G4eBremsstrahlungRelModel with the LPM effect, as hepsimkernels.ebrem hands it over (with the process tables'
+    continuity factor at 1 GeV); "tsai": option B's own complete-screening Tsai cross section there (up to v0.0.19)."""
+    if brem_high not in ("ebrem_rel", "tsai"):
+        raise ValueError(f"brem_high must be 'ebrem_rel' or 'tsai', not {brem_high!r}")
     from hepsimkernels import ebrem, eioni, emsc
 
     mat = lar_material() if material is None else material
@@ -448,7 +454,10 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         raise ValueError(f"material {mat.name!r} has elements other than argon: pass photoelectric=(Z, k) -> barn")
     t_nodes = np.geomspace(t_min, t_max, nt)
     lnt0, dlnt = np.log(t_min), np.log(t_max / t_min) / (nt - 1)
-    sb = t_nodes <= T_SB_MAX
+    # the nodes ebrem computes: all of them (above 1 GeV it hands the tracks to ebrem_rel), or, with brem_high
+    # "tsai", those up to its Seltzer-Berger limit
+    sb = t_nodes <= (np.inf if brem_high == "ebrem_rel" else T_SB_MAX)
+    k_top = max(t_max, T_SB_MAX) if brem_high == "ebrem_rel" else T_SB_MAX
     c_nodes = np.linspace(0.0, 1.0, nc)
     x = np.linspace(0.0, 1.0, nx)
 
@@ -461,22 +470,27 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         ion = eioni.dedx_restricted(mat, t_nodes, tcut, positron=pos)
         rad = np.zeros(nt)
         rad[sb] = ebrem.dedx_restricted(mat, t_nodes[sb], kcut, positron=pos)
-        rad[~sb] = tsai_dedx_restricted(t_nodes[~sb], kcut, els)
+        if not sb.all():
+            rad[~sb] = tsai_dedx_restricted(t_nodes[~sb], kcut, els)
         dedx[ip] = ion + rad
         sig_d[ip] = eioni.xsec_per_mm(mat, t_nodes, tcut, positron=pos)
         sig_b[ip, sb] = ebrem.xsec_per_mm(mat, t_nodes[sb], kcut, positron=pos)
-        sig_b[ip, ~sb] = tsai_xsec_per_mm(t_nodes[~sb], kcut, els)
-        # brem photon energy: CDF from sigma(> k) on k = kcut (T/kcut)^x. Seltzer-Berger: sigma(> k) on a global
-        # log k grid (one vectorised call per k), interpolated in ln k per T node.
+        if not sb.all():
+            sig_b[ip, ~sb] = tsai_xsec_per_mm(t_nodes[~sb], kcut, els)
+        # brem photon energy: CDF from sigma(> k) on k = kcut (T/kcut)^x. ebrem: sigma(> k) on a global log k grid
+        # (one vectorised call per k), interpolated in ln k per T node.
         tsb = t_nodes[sb & (t_nodes > kcut * 1.001)]
-        kg = np.geomspace(kcut, T_SB_MAX, 241)
+        kg = np.geomspace(kcut, T_SB_MAX, 241)  # up to 1 GeV as before; above, the same ln k step up to t_max
+        if k_top > T_SB_MAX:
+            dl = np.log(T_SB_MAX / kcut) / 240
+            kg = np.append(kg, T_SB_MAX * np.exp(dl * np.arange(1, int(np.ceil(np.log(k_top / T_SB_MAX) / dl)) + 1)))
         sig_kg = np.array([ebrem.xsec_per_mm(mat, tsb, kk, positron=pos) for kk in kg])  # (NKg, NTsb)
         for i, t in enumerate(t_nodes):
             if t <= kcut * 1.001:
                 brem_q[ip, i] = c_nodes
                 continue
             ks = kcut * (t / kcut) ** x
-            if t <= T_SB_MAX:
+            if sb[i]:
                 j = int(np.searchsorted(tsb, t))
                 col = sig_kg[:, j]
                 ok = kg < t

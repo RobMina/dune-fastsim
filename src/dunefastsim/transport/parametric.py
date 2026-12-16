@@ -52,18 +52,19 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-# Liquid argon (PDG): Z, A, density, radiation length.
+# Liquid argon (PDG): Z, A, radiation length; the density is the ND GDML's LAr, as option B's (v0.0.20; 1.396 g/cm^3,
+# PDG and G4_lAr, up to v0.0.19).
 Z_AR = 18.0
 A_AR = 39.948
-RHO_LAR = 1.396  # g/cm^3
+RHO_LAR = 1.400  # g/cm^3
 X0_LAR_G_CM2 = 19.55
-X0_LAR_CM = X0_LAR_G_CM2 / RHO_LAR  # 14.00 cm
+X0_LAR_CM = X0_LAR_G_CM2 / RHO_LAR  # 13.96 cm
 # GFLASH's own material definitions (GFlashHomoShowerParameterisation::SetMaterial), kept so that the fitted
 # constants see the E_c they were fitted with: E_c = 2.66 (X0 rho Z/A)^1.1 MeV = 29.1 MeV, R_M = X0 * 21.2 MeV / E_c.
 # (PDG's values for liquid argon are E_c = 32.84 MeV and R_M = 9.04 cm.)
 EC_MEV = 2.66 * (X0_LAR_G_CM2 * Z_AR / A_AR) ** 1.1
 RM_CM = X0_LAR_CM * 21.2 / EC_MEV
-DEDX_MIP_MEV_CM = 2.12  # minimum ionisation in liquid argon, 1.519 MeV cm^2/g x 1.396 g/cm^3
+DEDX_MIP_MEV_CM = 2.127  # minimum ionisation in liquid argon, 1.519 MeV cm^2/g x 1.400 g/cm^3 (2.12 up to v0.0.19)
 E_MIN_MEV = 100.0
 E_FLUCT_MEV = 300.0  # centre of the fluctuation ramp
 FLUCT_WIDTH_LN = 0.25  # width of the ramp in ln E
