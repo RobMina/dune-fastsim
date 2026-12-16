@@ -40,3 +40,21 @@ def test_photon_shower_conserves_energy(model):
         total = float(np.asarray(dep.de)[:n].sum()) + float(np.asarray(dep.nuclear_mev).sum())
         assert float(np.asarray(dep.lost_mev).sum()) == 0.0
     assert np.isclose(total, 103.0, rtol=1e-8)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_conversion_just_above_threshold_conserves_energy(dtype):
+    """A photon converting between 2 m_e and 2.2 m_e gives its pair exactly T - 2 m_e (up to v0.0.19 the sampler ran
+    at 2.2 m_e there and created up to 0.1 MeV)."""
+    me = em.ME
+    with jax.enable_x64(True):
+        tb = cs.device_tables(em.build_tables(**SMALL), dtype)
+        T = jnp.asarray(np.linspace(2 * me * (1 + 1e-4), 2.2 * me, 64), dtype)
+        keys = jnp.asarray(np.arange(1, 65, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15))
+        d = jnp.tile(jnp.array([0.0, 0.0, 1.0], dtype), (64, 1))
+        out = cs._gammasec(tb, keys, T, d, jnp.ones(64, bool))
+        t_pm, t_pp = (np.asarray(out[k], np.float64) for k in (4, 5))
+    want = np.asarray(T, np.float64) - 2 * me
+    tol = 1e-5 if dtype == jnp.float32 else 1e-12        # MeV: ~80 float32 ulps of 1 MeV; float64 likewise loose
+    assert np.all(t_pm >= 0) and np.all(t_pp >= 0)
+    np.testing.assert_allclose(t_pm + t_pp, want, rtol=0, atol=tol)
