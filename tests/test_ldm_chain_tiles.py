@@ -2,11 +2,7 @@
 
 import numpy as np
 
-from dunefastsim.ldm.chain import _pow2, _tiles
-
-
-def test_pow2():
-    assert _pow2(1) == 1024 and _pow2(1024) == 1024 and _pow2(1025) == 2048 and _pow2(5, lo=4) == 8
+from dunefastsim.ldm.chain import _tiles
 
 
 def test_tiles_per_mev_and_errors():

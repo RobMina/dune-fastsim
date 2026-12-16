@@ -1,0 +1,20 @@
+{
+ "schema_version": 1,
+ "release": "dunefastsim geometry inputs 2026-12-14",
+ "files": [
+  {
+   "path": "nd_hall_with_lar_tms_sand_stt1_v2026.03.06.gdml",
+   "size_bytes": 73166857,
+   "sha256": "d25940daa282eebbf1ef091b862329094006cab4e01fe0751a92bef9b1dd0a42",
+   "provenance": "DUNE ND hall geometry v2026.03.06 (ND_Production): the frame of dunefastsim.geometry.ndlar and the GDML the Geant4 references and JAXTPC volumes come from",
+   "redistribution": "not approved here: obtain it from DUNE's ND production geometry"
+  },
+  {
+   "path": "nd_hall_with_lar_tms_sand_TDR_Production_geometry_v_1.0.3.gdml",
+   "size_bytes": 66991312,
+   "sha256": "566f1318d4a48f67e786b880db0c0eca49d7794ace9f87cf3603f77b3751a612",
+   "provenance": "DUNE ND hall TDR production geometry v1.0.3 (2x2_sim), the GDML lumen-tpc's dune_ndlar recipe converts; its 70 active boxes equal v2026.03.06's",
+   "redistribution": "not approved here: obtain it from DUNE's 2x2_sim geometry"
+  }
+ ]
+}

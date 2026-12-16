@@ -82,10 +82,6 @@ def primaries(rows, n, origin, rot, dtype=None):
     return {"ke": ke, "vtx": pos, "dir": d, "t_ns": v4[:, 3] * 1e9}
 
 
-def _pow2(n: int, lo: int = 1024) -> int:
-    return max(lo, 1 << int(np.ceil(np.log2(max(int(n), 1)))))
-
-
 def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total_pad=100_000, b_batch=64,
         budget_mev=120_000.0, b_dtype="float64", key_seed=0, gdml_offset=(0.0, 0.0, 0.0), n_ref=None, light=None,
         light_samples=1 << 16):
@@ -102,6 +98,7 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
     from dunefastsim.charge.compare import _sums
     from dunefastsim.transport import cascade as cs
     from dunefastsim.transport import emphysics as em
+    from hepsimkernels.device.shapes import bucket  # padded sizes: one compiled shape per power of two
 
     sync = jax.block_until_ready
     t = {"generator": 0.0, "primaries": 0.0, "option_B": 0.0, "split_and_charge": 0.0, "geant4_light": 0.0,
@@ -117,7 +114,8 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
     cfg = sim.config
     origin, rot = frame(card, gdml_offset)
     jdt = jnp.float64 if b_dtype == "float64" else jnp.float32
-    fb = cs.make_showers_fn(cs.device_tables(em.build_tables(), jdt),
+    host_tables = em.build_tables()
+    fb = cs.make_showers_fn(cs.device_tables(host_tables, jdt),
                             cs.Config(n_cap=16384, m_cap=1 << 20, fill=0.15))
     split = dv.make_event_split(dv.volume_table(cfg), total_pad)
     key = jax.random.PRNGKey(key_seed)
@@ -171,7 +169,7 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
         t["split_and_charge"] += time.perf_counter() - t0
         if light is not None:  # every shower of the buffer through lumen in one call, an event axis of b_batch
             t0 = time.perf_counter()
-            nb = min(_pow2(int(out.n)), m_cap)
+            nb = min(bucket(int(out.n), lo=1024), m_cap)
             valid = (jnp.arange(nb) < out.n) & (out.anc[:nb] < len(idx))
             label = jnp.where(valid, out.anc[:nb], 0).astype(jnp.int32)
             with ch.jaxtpc_precision():
@@ -191,6 +189,7 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
     report = {"card": str(card), "trials": int(res["trials"]), "seed": res["seed"], "accepted": int(res["accepted"]),
               "se": float(res["se"]), "generator_precision": bdnmc_jax.PRECISION, "backend": jax.default_backend(),
               "events": int(n), "option_B_dtype": b_dtype, "total_pad": total_pad, "config": str(config_yaml),
+              "option_B_tables_fingerprint": em.tables_fingerprint(host_tables),
               "seconds": t, "seconds_per_event": {k: v / max(n, 1) for k, v in t.items() if k != "generator"},
               "option_B": _side(rows_b[:, :4]) | {
                   "overflow_mev": float(rows_b[:, 4].sum()), "lost_mev": float(rows_b[:, 5].sum()),
@@ -243,7 +242,7 @@ def run(card, n_trials, config_yaml, seed=None, ref=None, max_events=None, total
             _, loader, _ = ch._tools()
             with loader.ParticleStepExtractor(str(ref)) as ex:
                 evs = [S.from_step_record(ex.extract_step_arrays(i)) for i in range(m)]
-            n_pad = _pow2(max(len(e[4]) for e in evs))
+            n_pad = bucket(max(len(e[4]) for e in evs), lo=1024)
             lsim = S.light_simulator(config_yaml, n_pad)
             photon_fn = S.jaxtpc_photon_fn(lsim, n_pad)
             tg, tiles_g = [], None

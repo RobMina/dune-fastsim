@@ -78,7 +78,9 @@ def run(ref_path, detector, config_yaml, event=0, samples=1 << 16, seeds=4, keys
     with loader.ParticleStepExtractor(str(ref_path)) as ex:
         pos, d, dx, t, de = S.from_step_record(ex.extract_step_arrays(int(event)))
     m = np.asarray(S.inside(pos, lo, hi))
-    n_pad = max(1024, 1 << int(np.ceil(np.log2(max(len(de), 1)))))
+    from hepsimkernels.device.shapes import bucket
+
+    n_pad = bucket(len(de), lo=1024)
     if source == "jaxtpc":
         if n_pad != 4096:
             sim = S.light_simulator(config_yaml, n_pad)

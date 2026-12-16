@@ -316,6 +316,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
         from dunefastsim.transport import emphysics as em
 
         host = b_tables if b_tables is not None else em.build_tables()
+        b_stats["tables_fingerprint"] = em.tables_fingerprint(host)
         cfg = b_config if b_config is not None else cs.Config()
         fb = cs.make_showers_fn(cs.device_tables(host, jdt), cfg)
         groups = energy_batches(ke, b_budget_mev, b_batch)

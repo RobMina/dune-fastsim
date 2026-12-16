@@ -25,11 +25,6 @@ import time
 import numpy as np
 
 
-def _pad_size(n: int) -> int:
-    """The next power of two at or above n (at least 1024): one compiled shape for many events."""
-    return max(1024, 1 << int(np.ceil(np.log2(max(n, 1)))))
-
-
 def option_b_events(ref_path, n, seed=0, b_dtype="float64"):
     """Option B's shower of each of the first n primaries of a step-record file: per-event numpy deposits."""
     import jax
@@ -88,7 +83,9 @@ def run(ref_path, detector, config_yaml, max_events=None, samples=1 << 16, seed=
 
     det = lumen.load(str(detector))
     params = det.params()
-    n_pad = _pad_size(max(len(e[0]) for evs in sides.values() for e in evs))  # one shape for both sides
+    from hepsimkernels.device.shapes import bucket
+
+    n_pad = bucket(max(len(e[0]) for evs in sides.values() for e in evs), lo=1024)  # one shape for both sides
     if source == "jaxtpc":
         sim = S.light_simulator(config_yaml, n_pad)
         photon_fn = S.jaxtpc_photon_fn(sim, n_pad)
