@@ -272,7 +272,7 @@ def energy_batches(ke, budget_mev: float, b_max: int):
 
 def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed: int = 0, dtype: str = "float64",
         max_events: int | None = None, model: str = "A", b_config=None, b_tables=None, b_batch: int = 1,
-        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True) -> dict:
+        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True, skip_events: int = 0) -> dict:
     """Compare option A (``model="A"``) or option B (``"B"``) with the reference; return a JSON-able report.
 
     Option B runs ``b_batch`` showers per call (B2; padded with zero-energy primaries so one compile serves all
@@ -290,18 +290,20 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
     r = np.array([v["geometry"]["ranges"] for v in config["volumes"]], dtype=np.float64) * 10.0
     lo, hi = r[:, :, 0] - 1e-3, r[:, :, 1] + 1e-3
     vtx, direc, ke = primaries(ref_path)
-    n = len(ke) if max_events is None else min(max_events, len(ke))
-    vtx, direc, ke = vtx[:n], direc[:n], ke[:n]
+    # events skip_events .. skip_events + n - 1 of the reference: option B's keyed streams make each shower depend on
+    # its own primary and the seed only, so a run split by skip_events gives the same showers as one run
+    n = len(ke) - skip_events if max_events is None else min(max_events, len(ke) - skip_events)
+    vtx, direc, ke = (v[skip_events:skip_events + n] for v in (vtx, direc, ke))
 
     ref_rows, dedx = [], []
     with h5py.File(ref_path, "r") as f:
         for i in range(n):
-            s = f["pstep/lar_vol"][i]
+            s = f["pstep/lar_vol"][skip_events + i]
             pos = np.column_stack([s["x"], s["y"], s["z"]]).astype(np.float64)
             de = s["de"].astype(np.float64)
             tracks = None
             if model == "B":
-                tracks = (s["track_id"], s["t"].astype(np.float64), s["pdg"], int(f["primary/geant4"][i]["track_id"][0]))
+                tracks = (s["track_id"], s["t"].astype(np.float64), s["pdg"], int(f["primary/geant4"][skip_events + i]["track_id"][0]))
             ref_rows.append(summarize(pos, de, vtx[i], direc[i], s["dx"].astype(np.float64), tracks))
             ok = s["dx"] > 0.05  # mm; drop zero-length steps
             if len(dedx) < 2_000_000:
@@ -377,7 +379,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             m = inside(pos[j], lo, hi)
             a_rows.append(summarize(pos[j][m], de[j][m], vtx[i], direc[i], dxa[j][m]))
 
-    report = {"events": int(n), "model": model, "n_pairs": n_pairs, "dtype": dtype, "option_B": b_stats,
+    report = {"events": int(n), "skip_events": int(skip_events), "model": model, "n_pairs": n_pairs, "dtype": dtype, "option_B": b_stats,
               "timing_s": {"first_batch_incl_compile": t_compile,
                            "per_shower_after_compile": t_run / max(n - batch, 1),
                            "device": str(jax.devices()[0])},
@@ -482,6 +484,7 @@ def main(argv=None) -> int:
     p.add_argument("--n-pairs", type=int, default=2048)
     p.add_argument("--dtype", default="float64", choices=["float32", "float64"])
     p.add_argument("--max-events", type=int, default=None)
+    p.add_argument("--skip-events", type=int, default=0, help="start at this event of the reference")
     p.add_argument("--model", default="A", choices=["A", "B"])
     p.add_argument("--n-cap", type=int, default=2048)
     p.add_argument("--m-cap", type=int, default=1 << 18)
@@ -513,7 +516,7 @@ def main(argv=None) -> int:
     if a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
         from dunefastsim.transport import emphysics as em
         b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut, brem_high=a.brem_high)
-    rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, model=a.model, b_config=b_cfg,
+    rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, skip_events=a.skip_events, model=a.model, b_config=b_cfg,
               b_tables=b_tab,
               b_batch=a.b_batch, b_budget_mev=1000.0 * a.b_budget_gev, b_edepsim_merge=not a.no_merge)
     with open(a.out, "w") as fh:
