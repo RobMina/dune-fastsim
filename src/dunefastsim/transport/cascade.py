@@ -116,11 +116,16 @@ def _gamtable(dtype, mat=None):
     return gammasec_jax.table([lar_material() if mat is None else mat])
 
 
-def _gammasec(tb, step_key, T, d, gamma):
-    """Compton and conversion final states of every lane from hepsimkernels.gammasec_jax (Geant4 11 option 0:
-    G4KleinNishinaCompton, G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key
-    (its stream's step key), so the keyed showers stay batch-invariant. Lanes that are not photons get placeholder
-    energies; their results are not used. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp)."""
+def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, slots=0):
+    """Compton and conversion final states from hepsimkernels.gammasec_jax (Geant4 11 option 0: G4KleinNishinaCompton,
+    G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key (its stream's step key), so
+    the keyed showers stay batch-invariant. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp).
+
+    slots > 0 (Config.gam_slots, v0.0.20): Compton only on the is_comp lanes and conversion only on the is_pair lanes,
+    ``slots`` lanes at a time (hepsimkernels.device.masked.apply_masked, no lane dropped); other lanes keep ``fill``
+    (the same 8 arrays). Those lanes get the values the all-lanes form gives them. slots 0: every lane, both samplers
+    (v0.0.19; lanes that are not photons get placeholder energies, their results unused), about 8x slower per shower
+    on CPU at n_cap 16384."""
     from hepsimkernels import gammasec_jax as GJ
 
     keys = jax.random.wrap_key_data(jnp.stack([(step_key >> jnp.uint64(32)).astype(jnp.uint32),
@@ -129,14 +134,21 @@ def _gammasec(tb, step_key, T, d, gamma):
     ep = jnp.where(gamma, jnp.maximum(T, 2.2 * ME), 10.0)  # conversion opens at 2 m_e
     m0 = jnp.zeros((1,), jnp.int32)
 
-    def one(k, e_c, e_p, u):
-        kc, kp = jax.random.split(k)
+    def compton(kc, e_c, u):
         c = GJ.sample_compton(kc, e_c[None], u[None])
-        p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
-        return (c["e_gamma"][0], c["dir_gamma"][0], c["ke_e"][0], c["dir_e"][0], p["ke_minus"][0], p["ke_plus"][0],
-                p["dir_minus"][0], p["dir_plus"][0])
+        return c["e_gamma"][0], c["dir_gamma"][0], c["ke_e"][0], c["dir_e"][0]
 
-    return jax.vmap(one)(keys, ec, ep, d)
+    def conv(kp, e_p, u):
+        p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
+        return p["ke_minus"][0], p["ke_plus"][0], p["dir_minus"][0], p["dir_plus"][0]
+
+    kc, kp = jax.vmap(jax.random.split, out_axes=1)(keys)
+    if slots <= 0:
+        return jax.vmap(compton)(kc, ec, d) + jax.vmap(conv)(kp, ep, d)
+    from hepsimkernels.device.masked import apply_masked
+
+    return (apply_masked(jax.vmap(compton), is_comp, (kc, ec, d), slots, fill[:4])
+            + apply_masked(jax.vmap(conv), is_pair, (kp, ep, d), slots, fill[4:]))
 
 
 class Config(NamedTuple):
@@ -161,6 +173,8 @@ class Config(NamedTuple):
     tsai_angles: bool = True  # brem / pair angles (B1); False: collinear (B0)
     photon_model: str = "gammasec"  # Compton and conversion final states: hepsimkernels.gammasec_jax (Geant4 option 0,
     # v0.0.19) or "tables" (option B's own inverse-CDF tables and Tsai angles, up to v0.0.18)
+    gam_slots: int = 1024  # gammasec on the Compton / conversion lanes only, this many at a time (v0.0.20); 0: every
+    # lane, both samplers (v0.0.19's form, the same showers, about 8x slower per shower on CPU at n_cap 16384)
     fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
 
 
@@ -551,7 +565,8 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     T_pm = jnp.maximum(eps_p * T - ME, 0.0)
     T_pp = jnp.maximum((1.0 - eps_p) * T - ME, 0.0)
     if cfg.photon_model == "gammasec":  # Geant4 option 0's final states (hepsimkernels.gammasec_jax), keyed per lane
-        k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(tb, step_key, T, d, gamma)
+        k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(
+            tb, step_key, T, d, gamma, is_comp, is_pair, (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d, d), cfg.gam_slots)
     elif cfg.photon_model != "tables":
         raise ValueError(f"photon_model: 'gammasec' or 'tables', got {cfg.photon_model!r}")
     t_after_g = st.t + s_g / C_MM_NS

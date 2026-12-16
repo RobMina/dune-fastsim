@@ -40,3 +40,22 @@ def test_photon_shower_conserves_energy(model):
         total = float(np.asarray(dep.de)[:n].sum()) + float(np.asarray(dep.nuclear_mev).sum())
         assert float(np.asarray(dep.lost_mev).sum()) == 0.0
     assert np.isclose(total, 103.0, rtol=1e-8)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_masked_gammasec_gives_the_same_showers(dtype):
+    """gam_slots > 0 (v0.0.20) runs Compton and conversion only on their lanes, a few slots at a time; the showers
+    are v0.0.19's all-lanes form to the last bit (64 slots: several chunks per step at the shower peak)."""
+    with jax.enable_x64(True):
+        tb = cs.device_tables(em.build_tables(**SMALL), dtype)
+        out = []
+        for slots in (0, 64):
+            cfg = cs.Config(n_cap=4096, m_cap=1 << 17, fill=0.15, gam_slots=slots)
+            dep = cs.showers(tb, cfg, jax.random.PRNGKey(5), jnp.array([300.0, 1000.0], dtype), jnp.zeros((2, 3), dtype),
+                             jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype),
+                             primary=jnp.array([cs.GAMMA, cs.E_MINUS]))
+            out.append(jax.tree_util.tree_map(np.asarray, dep))
+    a, b = out
+    assert int(a.n) == int(b.n) > 1000
+    for name in a._fields:
+        assert np.array_equal(getattr(a, name), getattr(b, name)), name
