@@ -29,7 +29,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `steps.validate`, `dunefastsim steps-validate` | energy sums and containment of steps in a JAXTPC config's drift volumes |
 | `transport.parametric` (option A) | GFLASH parametric showers in liquid argon plus a leading track, a fluctuation ramp, a dE/dx spread and a photon conversion delay; differentiable, f32/f64; compared with Geant4 (below) |
 | `transport.compare` | option A or B against a Geant4 reference in the step format: deposited fraction, longitudinal and radial profiles, dE/dx, dE/dx over fixed lengths (3.72 mm pixel pitch, 10 mm), per energy bin |
-| `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) (Moller/Bhabha, Seltzer-Berger up to 1 GeV and G4eBremsstrahlungRelModel with the LPM effect above (v0.0.20; Tsai bremsstrahlung above 1 GeV before), Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), positron annihilation in flight (v0.0.8), Klein-Nishina Compton, pair production (Geant4's total cross section below 30 GeV, v0.0.9), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
+| `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) (Moller/Bhabha, Seltzer-Berger up to 1 GeV and G4eBremsstrahlungRelModel with the LPM effect above (v0.0.20; Tsai bremsstrahlung above 1 GeV before), Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), positron annihilation in flight (v0.0.8), Compton and conversion with Geant4 option 0's cross sections and final states (hepsimkernels.gammasec: G4KleinNishinaCompton, G4PairProductionRelModel with modified-Tsai directions, v0.0.19; option B's earlier Klein-Nishina and pair tables stay selectable), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
 | `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16); `--source jaxtpc` gives lumen JAXTPC's recombination-corrected photons per deposit, with gradients in recombination and field through to the light (v0.0.17; below) |
@@ -378,15 +378,20 @@ Option B's random numbers are keyed per particle (hepsimkernels.device.rng): eac
 key and its own step count, a secondary's key follows from its parent's, and a primary's key comes from its content
 (kinetic energy, vertex, direction) and a seed (`transport.cascade.primary_keys`). A primary's shower is therefore the
 same whatever shares the buffer with it and in whatever order primaries enter (unless a buffer overflows, which
-`lost_mev` reports), so batch packing, buffer sizes and the device no longer change which shower an electron gets, and
-runs that differ only in batching are paired event by event. The "urban" fluctuation model (not the default) still
+`lost_mev` reports), so batch packing no longer changes which shower an electron gets, and runs that differ only in
+batching are paired event by event. That holds bit for bit within one compiled program (the same `n_cap` and device):
+another buffer size or device compiles the per-lane arithmetic differently, which can change last bits and, through a
+rejection test or a threshold, a shower; such runs agree statistically, not shower by shower. The "urban" fluctuation model (not the default) still
 draws per call. The angle sampling (1 - cos throughout, v0.0.19 too) keeps GeV emission angles in float32.
 
 Photons (v0.0.19) follow Geant4's option 0 through hepsimkernels.gammasec: Compton (G4KleinNishinaCompton, Storm-Israel
 per-atom cross section, Butcher-Messel energy) and conversion (G4PairProductionRelModel, Butcher-Messel energy sharing,
 G4ModifiedTsai directions); option B's own tables (free-electron Klein-Nishina, its pair table) stay selectable as
 `Config(photon_model="tables")` with `build_tables(photon_xs="legacy")`. The photoelectric effect and photonuclear
-absorption are still option B's (argon EPICS2014 and its photonuclear table).
+absorption are still option B's (argon EPICS2014 and its photonuclear table). The photon samplers draw their own
+uniforms from the lane's key at the working precision, so float32 and float64 runs share their keys but not these draws:
+from the first Compton scattering or conversion on, the two precisions give different showers of the same primaries
+(statistically equivalent, not paired shower by shower).
 
 ### Known issue: two ND-LAr layouts
 

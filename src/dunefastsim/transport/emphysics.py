@@ -8,6 +8,8 @@ from v0.0.20). Written here, from published formulas:
 - bremsstrahlung above 1 GeV up to v0.0.19, kept as ``build_tables(brem_high="tsai")``: Tsai's complete-screening
   cross section (Y.-S. Tsai, Rev. Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the
   Ter-Mikaelian dielectric factor 1 / (1 + k_p^2 / k^2); Tsai's radiation length (``radiation_length_mm``);
+- photons: by default (``photon_xs="gammasec"``, v0.0.19) Geant4 option 0's total cross sections from
+  ``hepsimkernels.gammasec``; the formulas below are option B's earlier photon tables (``photon_xs="legacy"``):
 - Compton scattering on free electrons: Klein-Nishina;
 - pair production in the nuclear and electron fields: Bethe-Heitler with the Butcher-Messel screening functions
   Phi1, Phi2, the Davies-Bethe-Maximon Coulomb correction above 50 MeV and the electron-field term xi(Z) (the form

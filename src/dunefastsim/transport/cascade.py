@@ -108,7 +108,8 @@ def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
 
 def _gamtable(dtype, mat=None):
     """hepsimkernels.gammasec_jax's tables for the material (default liquid argon; its sample_conv reads the element
-    data from them)."""
+    data from them).
+    ``dtype`` is not used: gammasec_jax computes in the dtype of the energies it is given."""
     from hepsimkernels import gammasec_jax
 
     from dunefastsim.transport.emphysics import lar_material
@@ -130,9 +131,12 @@ def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, 
     from hepsimkernels import gammasec_jax as GJ
 
     keys = jax.random.wrap_key_data(jnp.stack([(step_key >> jnp.uint64(32)).astype(jnp.uint32),
-                                               (step_key & jnp.uint64(0xFFFFFFFF)).astype(jnp.uint32)], -1))
+                                               (step_key & jnp.uint64(0xFFFFFFFF)).astype(jnp.uint32)], -1),
+                                    impl="threefry2x32")
     ec = jnp.where(gamma, jnp.maximum(T, 1e-6), 1.0)
-    ep = jnp.where(gamma, jnp.maximum(T, 2.2 * ME), 10.0)  # conversion opens at 2 m_e
+    # conversion lanes have T > 2 m_e (is_pair) and sample at their own energy, so the leptons carry T - 2 m_e exactly
+    # (below 2 MeV the sampler shares uniformly from eps0 = m_e / T); other lanes get a valid placeholder
+    ep = jnp.where(gamma, jnp.maximum(T, 2.0 * ME), 10.0)
     m0 = jnp.zeros((1,), jnp.int32)
 
     def compton(kc, e_c, u):
