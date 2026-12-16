@@ -100,6 +100,16 @@ def test_lar_atoms_unchanged():
     assert em.atoms(em.lar_material()) == ((18, em.N_ATOM_MM3),)
 
 
+def test_option_b_lar_is_the_gdml_lar():
+    """v0.0.20: option B's liquid argon is the reference's (the GDML's LAr), and emphysics' constants say so."""
+    m = em.lar_material()
+    assert m is nm.get("LAr") and m.name == "DUNE_ND:LAr"
+    assert (m.rho, m.I_eV, m.sternheimer) == (em.RHO_LAR, em.I_LAR_EV, em.STERNHEIMER_LAR) == (1.4, 188.0, nm.G4_CONSTANTS["LAr"][3])
+    assert em.material("DUNE_ND:LAr") is m
+    with pytest.raises(KeyError):
+        em.material("G4_lAr")
+
+
 @pytest.mark.parametrize("name,x0_cm,tol", [("Silicon", 9.365, 3e-3), ("SSteel304", 1.770, 5e-3),
                                             ("PVT", 42.91, 3e-3), ("LAr", 13.96, 3e-3)])
 def test_radiation_length(name, x0_cm, tol):

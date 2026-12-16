@@ -30,12 +30,14 @@ ALPHA = 1.0 / 137.035999
 N_A = 6.02214076e23
 MIGDAL = 4.0 * np.pi * RE_MM * LAMBDAE_MM ** 2  # mm^3: k_p^2 = MIGDAL n_e E_tot^2
 
-# Liquid argon (G4_lAr): density, mean excitation energy, Sternheimer density-effect parameters
-# (-C, X0, X1, a, m, delta0) for liquid argon from Sternheimer, Berger & Seltzer, At. Data Nucl. Data Tables 30 (1984).
+# Liquid argon as the Geant4 reference has it (v0.0.20): DUNE's hall GDML material "LAr", 1.400 g/cm3, with the mean
+# excitation energy and Sternheimer density-effect parameters (C, X0, X1, a, m, delta0) Geant4 11.4.0 computes for it
+# (dunefastsim.transport.ndmaterials, which lar_material returns). Up to v0.0.19 option B used G4_lAr (1.396 g/cm3,
+# the NIST table's C = 5.2146, a = 0.19559): 0.3 % less matter per mm than the reference.
 Z_AR, A_AR = 18, 39.948
-RHO_LAR = 1.396
+RHO_LAR = 1.4
 I_LAR_EV = 188.0
-STERNHEIMER_LAR = (5.2146, 0.2, 3.0, 0.19559, 3.0, 0.0)
+STERNHEIMER_LAR = (5.2117612, 0.2, 3.0, 0.19545951, 3.0, 0.0)
 
 # Photoelectric effect in argon as Geant4's option-0 physics computes it (G4LivermorePhotoElectricModel, Geant4 11.4.0,
 # ComputeCrossSectionPerAtom), from G4EMLOW 8.8 livermore/phot_epics2014 (EPICS2014) for Z = 18: the last-shell rows
@@ -82,32 +84,25 @@ T_SB_MAX = 1000.0  # hepsimkernels.ebrem's upper limit
 
 
 def lar_material():
-    """The G4_lAr material, registered with hepsimkernels (idempotent)."""
-    from hepsimkernels import materials as mats
+    """Option B's liquid argon: the GDML's LAr as Geant4 builds it (ndmaterials "LAr", registered as DUNE_ND:LAr)."""
+    from dunefastsim.transport import ndmaterials
 
-    m = mats.Material("G4_lAr", RHO_LAR, I_LAR_EV, {"Ar": 1.0}, sternheimer=STERNHEIMER_LAR)
-    try:
-        return mats.get("G4_lAr")
-    except KeyError:
-        mats.register(m)
-        return mats.get("G4_lAr")
+    return ndmaterials.get("LAr")
 
 
 def material(name):
-    """A table material by its hepsimkernels name: "G4_lAr" (option B's liquid argon) or a module material of
-    dunefastsim.transport.ndmaterials ("DUNE_ND:<GDML name>")."""
-    if name == "G4_lAr":
-        return lar_material()
+    """A table material by its hepsimkernels name: a module material of dunefastsim.transport.ndmaterials
+    ("DUNE_ND:<GDML name>", liquid argon "DUNE_ND:LAr")."""
     from dunefastsim.transport import ndmaterials
 
     if not name.startswith(ndmaterials.PREFIX):
-        raise KeyError(f"material {name!r}: neither G4_lAr nor {ndmaterials.PREFIX}<GDML name>")
+        raise KeyError(f"material {name!r}: not {ndmaterials.PREFIX}<GDML name>")
     return ndmaterials.get(name[len(ndmaterials.PREFIX):])
 
 
 def atoms(mat):
-    """((Z, atoms per mm^3), ...) of a hepsimkernels Material's elements, in its fraction order. For G4_lAr this is
-    ((18, N_ATOM_MM3),) to the last bit."""
+    """((Z, atoms per mm^3), ...) of a hepsimkernels Material's elements, in its fraction order. For liquid argon this
+    is ((18, N_ATOM_MM3),) to the last bit."""
     from hepsimkernels import materials as mats
 
     out = []
@@ -335,7 +330,7 @@ class HostTables:
     tcut: float
     kcut: float
     x0_mm: float
-    material: str = "G4_lAr"  # hepsimkernels name of the material (emphysics.material resolves it)
+    material: str = "DUNE_ND:LAr"  # hepsimkernels name of the material (emphysics.material resolves it)
     msc_z: float = 18.0  # nuclear charge of the mixed scattering's one-element stand-in (Z for one element)
 
     def as_dict(self):
@@ -434,14 +429,16 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     (hepsimkernels.gammasec: G4KleinNishinaCompton's Storm-Israel per-atom cross section, G4PairProductionRelModel's);
     "legacy": the free-electron Klein-Nishina total and option B's own pair table (up to v0.0.18), liquid argon only.
 
-    material (B4): a hepsimkernels Material (default option B's G4_lAr; the module materials are
+    material (B4, v0.0.20): a hepsimkernels Material (default option B's liquid argon, the GDML's LAr; the module
+    materials are
     dunefastsim.transport.ndmaterials.get(<GDML name>)). Ionisation, bremsstrahlung (Seltzer-Berger; Tsai above 1 GeV
     summed over the elements), multiple scattering, annihilation, Compton and conversion rates take the material's
     elements; pair energy sharing samples the elements' Bethe-Heitler mixture; the mixed scattering of a compound is a
     one-element stand-in (_msc_stand_in). photoelectric: a function (Z, k MeV) -> barn per atom for elements other
     than argon (argon: option B's Livermore fit), e.g. from hepsimkernels.photoelectric; a material with other elements
-    needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. For G4_lAr the tables
-    are those of v0.0.19 to the last bit."""
+    needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. With the material
+    G4_lAr (1.396 g/cm3) the tables were v0.0.19's to the last bit; v0.0.20's liquid argon is the GDML's (1.400 g/cm3,
+    Geant4's computed density effect), so its tables changed."""
     from hepsimkernels import ebrem, eioni, emsc
 
     mat = lar_material() if material is None else material
