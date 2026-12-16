@@ -107,7 +107,23 @@ def test_option_b_lar_is_the_gdml_lar():
     assert (m.rho, m.I_eV, m.sternheimer) == (em.RHO_LAR, em.I_LAR_EV, em.STERNHEIMER_LAR) == (1.4, 188.0, nm.G4_CONSTANTS["LAr"][3])
     assert em.material("DUNE_ND:LAr") is m
     with pytest.raises(KeyError):
-        em.material("G4_lAr")
+        em.material("DUNE_ND_TEST:not a material")
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_material_outside_ndmaterials_reaches_the_device(dtype):
+    """Tables for a material outside ndmaterials (G4_lAr, option B's liquid argon up to v0.0.19) carry its name;
+    build_tables registers it with hepsimkernels, so device_tables resolves it (and its fluctuation constants are
+    its own, not the GDML LAr's)."""
+    from hepsimkernels import materials as mats
+
+    g4lar = mats.Material("G4_lAr", 1.396, 188.0, {"Ar": 1.0}, sternheimer=(5.2146, 0.2, 3.0, 0.19559, 3.0, 0.0))
+    h = em.build_tables(material=g4lar, **SMALL)
+    assert h.material == "G4_lAr" and em.material("G4_lAr") is g4lar
+    t = cs.device_tables(h, dtype)
+    assert t.mc[0].dtype == dtype
+    t_lar = cs.device_tables(em.build_tables(**SMALL), dtype)
+    assert any(not np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(t.mc, t_lar.mc))
 
 
 @pytest.mark.parametrize("name,x0_cm,tol", [("Silicon", 9.365, 3e-3), ("SSteel304", 1.770, 5e-3),

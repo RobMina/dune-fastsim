@@ -32,8 +32,12 @@ import time
 import h5py
 import numpy as np
 
-X0_MM = 140.0
-RM_PDG_MM = 90.43
+# Depth and radius units of the profiles: liquid argon at the GDML's 1.400 g/cm3 (v0.0.20; parametric.X0_LAR_CM),
+# PDG's X0 = 19.55 g/cm2 and R_M = 12.62 g/cm2 (9.04 cm at 1.396 g/cm3). Earlier v0.0.20 reports used 140.0 and
+# 90.43 mm (about 1.396 g/cm3): their mean depths in X0 read 0.26 % lower (the arms' ratio is the same), and
+# their binned profiles used those units.
+X0_MM = 10.0 * 19.55 / 1.400
+RM_PDG_MM = 10.0 * 12.62 / 1.400
 E_BINS_MEV = (30.0, 100.0, 300.0, 1000.0, 3000.0, 30000.0)
 T_EDGES = np.linspace(0.0, 25.0, 51)  # X0
 R_EDGES = np.linspace(0.0, 5.0, 51)  # R_M
@@ -291,7 +295,8 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
     lo, hi = r[:, :, 0] - 1e-3, r[:, :, 1] + 1e-3
     vtx, direc, ke = primaries(ref_path)
     # events skip_events .. skip_events + n - 1 of the reference: option B's keyed streams make each shower depend on
-    # its own primary and the seed only, so a run split by skip_events gives the same showers as one run
+    # its own primary and the seed only, so a run split by skip_events gives the same showers as one run with the same
+    # buffer sizes on the same device (another compiled program can change last bits, and so a shower)
     n = len(ke) - skip_events if max_events is None else min(max_events, len(ke) - skip_events)
     vtx, direc, ke = (v[skip_events:skip_events + n] for v in (vtx, direc, ke))
 
@@ -501,7 +506,7 @@ def main(argv=None) -> int:
                    help="option B: bremsstrahlung photon cut (MeV; the reference's is 0.00441638)")
     p.add_argument("--k-track", type=float, default=0.1, help="option B: photons below are absorbed in place (MeV)")
     p.add_argument("--brem-high", default="ebrem_rel", choices=["ebrem_rel", "tsai"],
-                   help="option B: bremsstrahlung above 1 GeV (tsai: the tables up to v0.0.19)")
+                   help="option B: bremsstrahlung above 1 GeV (tsai: Tsai's cross section, the v0.0.19 model)")
     p.add_argument("--gam-slots", type=int, default=1024,
                    help="option B: Compton / conversion final states on their own lanes, this many at a time (0: all lanes)")
     a = p.parse_args(argv)

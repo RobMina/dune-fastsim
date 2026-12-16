@@ -125,7 +125,8 @@ def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, 
     slots > 0 (Config.gam_slots, v0.0.20): Compton only on the is_comp lanes and conversion only on the is_pair lanes,
     ``slots`` lanes at a time (hepsimkernels.device.masked.apply_masked, no lane dropped); other lanes keep ``fill``
     (the same 8 arrays). Those lanes run the same per-lane program as in the all-lanes form; XLA compiles it per width,
-    so the last bits can differ (showers agree to rounding). slots 0: every lane, both samplers
+    so the last bits can differ and, through a rejection test, a lane's sample: the two forms give statistically
+    equivalent showers, not the same showers. slots 0: every lane, both samplers
     (v0.0.19; lanes that are not photons get placeholder energies, their results unused), about 6.5x slower per shower
     on CPU at n_cap 16384."""
     from hepsimkernels import gammasec_jax as GJ
@@ -179,7 +180,7 @@ class Config(NamedTuple):
     photon_model: str = "gammasec"  # Compton and conversion final states: hepsimkernels.gammasec_jax (Geant4 option 0,
     # v0.0.19) or "tables" (option B's own inverse-CDF tables and Tsai angles, up to v0.0.18)
     gam_slots: int = 1024  # gammasec on the Compton / conversion lanes only, this many at a time (v0.0.20); 0: every
-    # lane, both samplers (v0.0.19's form, the same showers to rounding, about 6.5x slower per shower on CPU at n_cap
+    # lane, both samplers (v0.0.19's form, statistically the same showers, about 6.5x slower per shower on CPU at n_cap
     # 16384: 2.12 against 0.33 s in float32, 2.80 against 0.43 s in float64, 100 reference events)
     fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
 

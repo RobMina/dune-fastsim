@@ -95,12 +95,19 @@ def lar_material():
 
 def material(name):
     """A table material by its hepsimkernels name: a module material of dunefastsim.transport.ndmaterials
-    ("DUNE_ND:<GDML name>", liquid argon "DUNE_ND:LAr")."""
+    ("DUNE_ND:<GDML name>", liquid argon "DUNE_ND:LAr"), else a material registered in hepsimkernels.materials (e.g.
+    "G4_lAr", option B's liquid argon up to v0.0.19)."""
     from dunefastsim.transport import ndmaterials
 
-    if not name.startswith(ndmaterials.PREFIX):
-        raise KeyError(f"material {name!r}: not {ndmaterials.PREFIX}<GDML name>")
-    return ndmaterials.get(name[len(ndmaterials.PREFIX):])
+    if name.startswith(ndmaterials.PREFIX):
+        return ndmaterials.get(name[len(ndmaterials.PREFIX):])
+    from hepsimkernels import materials as mats
+
+    try:
+        return mats.get(name)
+    except KeyError:
+        raise KeyError(f"material {name!r}: neither {ndmaterials.PREFIX}<GDML name> nor a hepsimkernels material") \
+            from None
 
 
 def atoms(mat):
@@ -439,8 +446,9 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     (_msc_stand_in). photoelectric: a function (Z, k MeV) -> barn per atom for elements other
     than argon (argon: option B's Livermore fit), e.g. from hepsimkernels.photoelectric; a material with other elements
     needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. With the material
-    G4_lAr (1.396 g/cm3) the tables were v0.0.19's to the last bit; v0.0.20's liquid argon is the GDML's (1.400 g/cm3,
-    Geant4's computed density effect), so its tables changed.
+    G4_lAr (1.396 g/cm3, NIST density effect) the tables are meant to be v0.0.19's; that is not tested. v0.0.20's
+    liquid argon is the GDML's (1.400 g/cm3, Geant4's computed density effect), so its tables changed. A material
+    outside ndmaterials is registered with hepsimkernels.materials under its name (the tables carry the name).
 
     brem_high "ebrem_rel" (default, v0.0.20): above 1 GeV bremsstrahlung is Geant4's second model,
     G4eBremsstrahlungRelModel with the LPM effect, as hepsimkernels.ebrem hands it over (with the process tables'
@@ -450,6 +458,12 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     from hepsimkernels import ebrem, eioni, emsc
 
     mat = lar_material() if material is None else material
+    from dunefastsim.transport import ndmaterials
+    from hepsimkernels import materials as mats
+
+    if not mat.name.startswith(ndmaterials.PREFIX):
+        mats.register(mat)  # the tables carry the name; device_tables resolves it (material); same name, other
+        # constants is an error there
     els = atoms(mat)
     n_e = _sum([z * n for z, n in els])
     if photoelectric is None and any(z != Z_AR for z, _ in els):
