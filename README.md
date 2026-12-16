@@ -378,8 +378,10 @@ Option B's random numbers are keyed per particle (hepsimkernels.device.rng): eac
 key and its own step count, a secondary's key follows from its parent's, and a primary's key comes from its content
 (kinetic energy, vertex, direction) and a seed (`transport.cascade.primary_keys`). A primary's shower is therefore the
 same whatever shares the buffer with it and in whatever order primaries enter (unless a buffer overflows, which
-`lost_mev` reports), so batch packing, buffer sizes and the device no longer change which shower an electron gets, and
-runs that differ only in batching are paired event by event. The "urban" fluctuation model (not the default) still
+`lost_mev` reports), so batch packing no longer changes which shower an electron gets, and runs that differ only in
+batching are paired event by event. That holds bit for bit within one compiled program (the same `n_cap` and device):
+another buffer size or device compiles the per-lane arithmetic differently, which can change last bits and, through a
+rejection test or a threshold, a shower; such runs agree statistically, not shower by shower. The "urban" fluctuation model (not the default) still
 draws per call. The angle sampling (1 - cos throughout, v0.0.19 too) keeps GeV emission angles in float32.
 
 Photons (v0.0.19) follow Geant4's option 0 through hepsimkernels.gammasec: Compton (G4KleinNishinaCompton, Storm-Israel
