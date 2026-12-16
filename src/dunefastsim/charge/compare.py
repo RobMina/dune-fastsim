@@ -121,6 +121,11 @@ def run(ref_path, config_yaml, max_events=None, total_pad=20000, pixels=0, seed=
     g, b = report["sides"]["geant4"], report["sides"]["option_B"]
     report["ratio_B_over_G4"] = {k: b[k] / g[k] for k in ("energy_in_volumes_over_ke", "charge_e_per_mev",
                                                            "photons_per_mev")}
+    from dunefastsim.paired import paired_report  # same primaries on both sides: events are paired units
+
+    rg, rb = np.array(rows["geant4"]), np.array(rows["option_B"])
+    report["paired_B_over_G4"] = paired_report(rg[:, 1], rb[:, 1], charge=(rg[:, 2], rb[:, 2]),
+                                               photons=(rg[:, 3], rb[:, 3]))
     return report
 
 
