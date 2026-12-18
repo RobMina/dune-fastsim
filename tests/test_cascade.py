@@ -247,8 +247,9 @@ def test_mixed_msc_matches_emsc_and_highland_core(host, T, s):
     n = 200000
     d0 = jnp.tile(jnp.array([0.0, 0.0, 1.0]), (n, 1))
     for positron in (False, True):
-        out = cs._msc_mixed(tb, cs.Config(), jnp.full(n, positron), jnp.full(n, T), jnp.full(n, s), d0,
-                            jax.random.PRNGKey(11))
+        cfg = cs.Config()
+        um = jax.random.uniform(jax.random.PRNGKey(11), (cs._msc_uniforms(cfg), n), d0.dtype, 1e-12, 1.0)
+        out = cs._msc_mixed(tb, cfg, jnp.full(n, positron), jnp.full(n, T), jnp.full(n, s), d0, um)
         th = np.arccos(np.clip(np.asarray(out[:, 2]), -1.0, 1.0))
         ref = _emsc_mixed_reference(T, s, n, positron)
         for q, tol in ((0.5, 0.06), (0.9, 0.10)):

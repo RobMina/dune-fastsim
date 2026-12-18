@@ -138,11 +138,25 @@ def _gauss_clipped(u, eav, sig2):
     return jnp.where(flat, eav + (2 * u - 1) * eav, jnp.where(sig2 > 0, eav + sig * z, 0.0))
 
 
+def n_uniforms(K: int = K_POISSON) -> int:
+    """Uniforms per lane that sample_universal_u reads: 2 (the Poisson CDF draws) + K (the 1/E^2 rounds) + 3."""
+    return K + 5
+
+
 def sample_universal(key, mean, cut, I, e0, K: int = K_POISSON):
     """Sampled e+- continuous loss [MeV] for mean loss ``mean`` and cut = min(tcut, Tmax) [MeV] (arrays of one shape;
     I and e0 [MeV] scalars). Inverse-CDF Poisson in a fixed K-round loop; the result has mean ``mean``."""
+    uf = jax.random.uniform(key, (n_uniforms(K),) + mean.shape, mean.dtype)
+    return sample_universal_u(uf, mean, cut, I, e0, K)
+
+
+def sample_universal_u(uf, mean, cut, I, e0, K: int = K_POISSON):
+    """sample_universal from given uniforms ``uf`` (n_uniforms(K), *mean.shape) in [0, 1): a caller with its own
+    per-lane streams (option B's keyed draws) supplies them. Rows: 0-1 the excitation and ionisation Poisson CDF
+    draws, 2..K+1 the 1/E^2 rounds, K+2 the excitation spread, K+3 and K+4 the two truncated Gauss draws."""
     dt = mean.dtype
     sh = mean.shape
+    cut, I, e0 = (jnp.asarray(x, dt) for x in (cut, I, e0))
     u = (mean >= MINLOSS) & (cut > e0)
     tc = jnp.where(u, cut, 1.0)
     scaling = jnp.minimum(1.0 + 0.5e-3 / tc, 1.5)
@@ -159,23 +173,22 @@ def sample_universal(key, mean, cut, I, e0, K: int = K_POISSON):
     has = (tc > w3) & (a3 > 0.0)
     w = jnp.where(has, (tc - w3) / tc, 0.0)
     lam3 = jnp.where(has, jnp.clip(p3, 0.0, None), 0.0)
-    ks = jax.random.split(key, 5)
-    uu = jax.random.uniform(ks[0], (2,) + sh, dt)
+    uu = uf[:2]
     lams = jnp.stack([lam1, lam3])
 
     def body(j, carry):
         pmf, cdf, k, ion = carry
         above = uu > cdf
-        r = jax.random.uniform(jax.random.fold_in(ks[1], j), sh, dt)
+        r = lax.dynamic_index_in_dim(uf, 2 + j, axis=0, keepdims=False)
         ion = ion + jnp.where(above[1], w3 / (1.0 - w * r), 0.0)
         pmf = pmf * lams / (j + 1)
         return pmf, cdf + pmf, k + above, ion
 
     pmf0 = jnp.exp(-lams)
     _, _, kk, ion = lax.fori_loop(0, K, body, (pmf0, pmf0, jnp.zeros((2,) + sh, jnp.int32), jnp.zeros(sh, dt)))
-    rx = jax.random.uniform(ks[2], sh, dt)
+    rx = uf[K + 2]
     loss = jnp.where(kk[0] > 0, ((kk[0] + 1) - 2.0 * rx) * e1, 0.0)
-    loss = loss + jnp.where(s2 > 0, _gauss_clipped(jax.random.uniform(ks[3], sh, dt), eav, s2), 0.0)
+    loss = loss + jnp.where(s2 > 0, _gauss_clipped(uf[K + 3], eav, s2), 0.0)
     loss = loss + ion
-    loss = loss + jnp.where(s23 > 0, _gauss_clipped(jax.random.uniform(ks[4], sh, dt), eav3, s23), 0.0)
+    loss = loss + jnp.where(s23 > 0, _gauss_clipped(uf[K + 4], eav3, s23), 0.0)
     return jnp.where(u, loss * scaling, mean).astype(dt)

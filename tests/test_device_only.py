@@ -21,7 +21,7 @@ def test_option_b_showers_device_only(dtype):
     from dunefastsim.transport import cascade as cs
     from dunefastsim.transport import emphysics as em
 
-    with jax.enable_x64(dtype == jnp.float64):
+    with jax.enable_x64(True):  # uint64 stream keys; the floats stay in dtype
         tb = cs.device_tables(em.build_tables(nt=61, nk=61, nc=33, nx=33), dtype)
         fb = cs.make_showers_fn(tb, cs.Config(n_cap=256, m_cap=4096, fill=0.15))
         prog = jax.make_jaxpr(fb)(jax.random.PRNGKey(0), jnp.full(B, 100.0, dtype), jnp.zeros((B, 3), dtype),

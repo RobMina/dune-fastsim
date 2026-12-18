@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.18)
+## Status (v0.0.19)
 
 | Piece | State |
 |---|---|
@@ -371,6 +371,18 @@ check is the mid-module one above. Cost on 4 CPU cores per event: option B 0.57 
 tiles 2.1 s (the buffer's rows, up to 2^20, enter every photon chunk's step choice: on CPU a batched call is no
 faster than one event per call; the GPU is where it should pay); the Geant4 side 3.2 s. 200 events in 26 min and
 8.9 GB.
+
+### Keyed random streams in option B (v0.0.19)
+
+Option B's random numbers are keyed per particle (hepsimkernels.device.rng): each particle draws from a uint64 stream
+key and its own step count, a secondary's key follows from its parent's, and a primary's key comes from its content
+(kinetic energy, vertex, direction) and a seed (`transport.cascade.primary_keys`). A primary's shower is therefore the
+same whatever shares the buffer with it and in whatever order primaries enter (unless a buffer overflows, which
+`lost_mev` reports), so batch packing no longer changes which shower an electron gets, and runs that differ only in
+batching are paired event by event. That holds bit for bit within one compiled program (the same `n_cap` and device):
+another buffer size or device compiles the per-lane arithmetic differently, which can change last bits and, through a
+rejection test or a threshold, a shower; such runs agree statistically, not shower by shower. The "urban" fluctuation model (not the default) still
+draws per call. The angle sampling (1 - cos throughout, v0.0.19 too) keeps GeV emission angles in float32.
 
 ### Known issue: two ND-LAr layouts
 
