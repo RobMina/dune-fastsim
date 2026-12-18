@@ -448,7 +448,8 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. With the material
     G4_lAr (1.396 g/cm3, NIST density effect) the tables are meant to be v0.0.19's; that is not tested. v0.0.20's
     liquid argon is the GDML's (1.400 g/cm3, Geant4's computed density effect), so its tables changed. A material
-    outside ndmaterials is registered with hepsimkernels.materials under its name (the tables carry the name).
+    outside ndmaterials is registered with hepsimkernels.materials under its name (the tables carry the name), so a name
+    holds one set of constants per process: a variant needs its own name.
 
     brem_high "ebrem_rel" (default, v0.0.20): above 1 GeV bremsstrahlung is Geant4's second model,
     G4eBremsstrahlungRelModel with the LPM effect, as hepsimkernels.ebrem hands it over (with the process tables'
@@ -461,13 +462,20 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     from dunefastsim.transport import ndmaterials
     from hepsimkernels import materials as mats
 
-    if not mat.name.startswith(ndmaterials.PREFIX):
-        mats.register(mat)  # the tables carry the name; device_tables resolves it (material); same name, other
-        # constants is an error there
     els = atoms(mat)
     n_e = _sum([z * n for z, n in els])
     if photoelectric is None and any(z != Z_AR for z, _ in els):
         raise ValueError(f"material {mat.name!r} has elements other than argon: pass photoelectric=(Z, k) -> barn")
+    # The tables carry the material's name, and device_tables resolves it (material), so a name stands for one set of
+    # constants per process: an ndmaterials name must be ndmaterials' own material, and any other is registered with
+    # hepsimkernels (once validated), where the same name with other constants is an error (a variant needs its own
+    # name).
+    if mat.name.startswith(ndmaterials.PREFIX):
+        if material(mat.name) != mat:
+            raise ValueError(f"material {mat.name!r}: an {ndmaterials.PREFIX} name with constants other than "
+                             "ndmaterials' (give the variant its own name)")
+    else:
+        mats.register(mat)
     t_nodes = np.geomspace(t_min, t_max, nt)
     lnt0, dlnt = np.log(t_min), np.log(t_max / t_min) / (nt - 1)
     # the nodes ebrem computes: all of them (above 1 GeV it hands the tracks to ebrem_rel), or, with brem_high

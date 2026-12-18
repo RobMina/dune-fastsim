@@ -400,7 +400,8 @@ energy and Sternheimer parameters Geant4 11.4.0 computes for it (`transport.ndma
 hep-simkernels as `DUNE_ND:LAr`; option A uses the same density). Up to v0.0.19 it was G4_lAr (1.396 g/cm3), 0.3 %
 less matter per mm. `build_tables(material=..., photoelectric=...)` builds the tables for any of the GDML's module
 materials (`ndmaterials.get(<GDML name>)`) or another hep-simkernels `Material`; one outside `ndmaterials` is
-registered with hep-simkernels under its own name, which the tables carry to the device.
+registered with hep-simkernels under its own name, which the tables carry to the device (so a name holds one set
+of constants per process: give a variant its own name).
 
 Above 1 GeV, electron and positron bremsstrahlung is Geant4's second model, G4eBremsstrahlungRelModel with the LPM
 effect (hepsimkernels.ebrem); `build_tables(brem_high="tsai")` (and `transport.compare --brem-high tsai`) keeps the
@@ -410,8 +411,7 @@ Compton and conversion final states run on their own lanes, `Config.gam_slots` (
 through hepsimkernels' masked-lane helper, instead of on every lane each step; on CPU that made a shower about 6.5
 times faster than the all-lane form (`gam_slots=0`), in float32 and float64. The two forms compile to different
 programs, so last bits differ and, through a rejection test or a threshold, a shower can differ: they agree
-statistically, not shower by shower. A conversion just above threshold now gives its pair exactly the photon's energy
-less 2 m_e (the sampler had clamped the photon energy to 2.2 m_e, adding up to 0.1 MeV per such conversion).
+statistically, not shower by shower.
 
 `transport.compare` reports depths in units of X0 = 19.55 g/cm2 and radii in R_M = 12.62 g/cm2 at 1.400 g/cm3
 (139.64 mm, 90.14 mm; earlier reports used 140.0 and 90.43 mm), and adds a per-event block (`per_event`) and

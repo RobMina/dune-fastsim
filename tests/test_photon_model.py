@@ -50,20 +50,22 @@ def test_photon_shower_conserves_energy(model, dtype, tol):
 # What masking can get wrong is routing: a lane sampled with another lane's key, energy or direction, a lane dropped,
 # or a lane outside the mask overwritten. Such a lane's sample differs from the right one by order one. The rule, fixed
 # before comparing:
-#   * lanes outside the mask keep their fill values bit for bit;
+#   * lanes outside the mask keep their own fill values bit for bit (a distinct fill per lane, so a permutation shows);
 #   * every masked lane is a valid sample: finite; Compton k' + T_e = k and conversion T- + T+ = k - 2 m_e to 64 ulps
 #     of k (each is a sum of two terms of a few rounded operations); unit directions to 64 ulps;
 #   * at least 99 % of each sampler's lanes agree with the all-lanes form within _AGREE: energies to 1e-3 k, directions
 #     to 1e-2 (the Compton electron's to 1e-2 k / p_e, as it is p_gamma - p_gamma' normalised). A routing error moves
 #     almost every lane; a flip needs a comparison within a few ulps of its threshold (about 1e-5 per lane in float32).
-_AGREE_E, _AGREE_D, _N_LANES, _SLOTS = 1e-3, 1e-2, 4096, 64
+_AGREE_E, _AGREE_D, _N_LANES, _SLOTS = 1e-3, 1e-2, 4096, 32
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_masked_gammasec_routes_every_lane(dtype):
     """gam_slots > 0 (v0.0.20) runs Compton only on its lanes and conversion only on its lanes, _SLOTS at a time.
     Against v0.0.19's all-lanes form on the same 4096 lanes (photon energies log-uniform 0.05 MeV - 5 GeV, random
-    directions, a random third Compton and a third conversion): the rule above."""
+    directions; a random third of the lanes Compton, three quarters of the rest above 2 m_e conversion: about 1400
+    and 1500 lanes, so ~45 chunks of _SLOTS = 32 each, and a chunk-boundary error moves more than the 1 % the rule
+    allows). The rule above."""
     me = em.ME
     rng = np.random.default_rng(11)
     n = _N_LANES
@@ -74,12 +76,13 @@ def test_masked_gammasec_routes_every_lane(dtype):
         d = jnp.asarray(v / np.linalg.norm(v, axis=1, keepdims=True), dtype)
         keys = jnp.asarray(rng.integers(1, 2**63, n, dtype=np.int64).astype(np.uint64))
         r = rng.uniform(size=n)
-        is_pair = jnp.asarray((r < 1 / 3) & (np.asarray(T, np.float64) > 2 * me))
-        is_comp = jnp.asarray((r >= 1 / 3) & (r < 2 / 3))
+        above = np.asarray(T, np.float64) > 2 * me
+        is_comp = jnp.asarray(r < 1 / 3)
+        is_pair = jnp.asarray((r >= 1 / 3) & above & (rng.uniform(size=n) < 0.75))
         gamma = jnp.ones(n, bool)
-        fill = (jnp.full(n, -7.0, dtype), jnp.full((n, 3), -7.0, dtype), jnp.full(n, -7.0, dtype),
-                jnp.full((n, 3), -7.0, dtype), jnp.full(n, -7.0, dtype), jnp.full(n, -7.0, dtype),
-                jnp.full((n, 3), -7.0, dtype), jnp.full((n, 3), -7.0, dtype))
+        f1 = -1.0 - np.arange(n)                                   # a distinct fill per lane (exact in float32)
+        f3 = np.stack([f1, f1 - 0.5, f1 - 0.25], 1)
+        fill = tuple(jnp.asarray(f1 - 0.125 * j if j in (0, 2, 4, 5) else f3 - 0.125 * j, dtype) for j in range(8))
         full = [np.asarray(x, np.float64) for x in cs._gammasec(tb, keys, T, d, gamma)]
         msk = cs._gammasec(tb, keys, T, d, gamma, is_comp, is_pair, fill, _SLOTS)
         fill_np = [np.asarray(x) for x in fill]
@@ -87,7 +90,7 @@ def test_masked_gammasec_routes_every_lane(dtype):
     msk = [x.astype(np.float64) for x in msk_raw]
     ic, ip = np.asarray(is_comp), np.asarray(is_pair)
     k = np.asarray(T, np.float64)
-    assert ic.sum() > 1000 and ip.sum() > 1000
+    assert ic.sum() > 1200 and ip.sum() > 1200
     ulp = float(jnp.finfo(dtype).eps)
 
     # outside the mask: the fill, bit for bit
