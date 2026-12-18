@@ -471,7 +471,7 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     # hepsimkernels (once validated), where the same name with other constants is an error (a variant needs its own
     # name).
     if mat.name.startswith(ndmaterials.PREFIX):
-        if material(mat.name) != mat:
+        if ndmaterials.get(mat.name[len(ndmaterials.PREFIX):]) != mat:  # (the argument `material` shadows material())
             raise ValueError(f"material {mat.name!r}: an {ndmaterials.PREFIX} name with constants other than "
                              "ndmaterials' (give the variant its own name)")
     else:

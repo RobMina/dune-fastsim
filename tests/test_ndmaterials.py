@@ -110,6 +110,15 @@ def test_option_b_lar_is_the_gdml_lar():
         em.material("DUNE_ND_TEST:not a material")
 
 
+def test_dune_nd_name_with_other_constants_is_refused():
+    """A DUNE_ND: name stands for ndmaterials' own material: a variant under that name would build tables the device
+    could not resolve to the same constants."""
+    import dataclasses
+
+    with pytest.raises(ValueError, match="its own name"):
+        em.build_tables(material=dataclasses.replace(nm.get("LAr"), rho=1.39), **SMALL)
+
+
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_material_outside_ndmaterials_reaches_the_device(dtype):
     """Tables for a material outside ndmaterials (G4_lAr, option B's liquid argon up to v0.0.19) carry its name;
