@@ -29,22 +29,23 @@ def test_rates_are_gammasecs():
     assert not np.allclose(old.sig_compton, h.sig_compton)  # Storm-Israel differs from the free-electron total
 
 
+@pytest.mark.parametrize("dtype,tol", [(jnp.float64, 1e-8), (jnp.float32, 2e-4)])  # test_cascade's energy tolerances
 @pytest.mark.parametrize("model", ["gammasec", "tables"])
-def test_photon_shower_conserves_energy(model):
+def test_photon_shower_conserves_energy(model, dtype, tol):
     with jax.enable_x64(True):
-        tb = cs.device_tables(em.build_tables(**SMALL), jnp.float64)
+        tb = cs.device_tables(em.build_tables(**SMALL), dtype)
         cfg = cs.Config(n_cap=4096, m_cap=1 << 17, fill=0.15, photon_model=model)
-        dep = cs.showers(tb, cfg, jax.random.PRNGKey(3), jnp.array([100.0, 3.0]), jnp.zeros((2, 3)),
-                         jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]), primary=cs.GAMMA)
+        dep = cs.showers(tb, cfg, jax.random.PRNGKey(3), jnp.array([100.0, 3.0], dtype), jnp.zeros((2, 3), dtype),
+                         jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype), primary=cs.GAMMA)
         n = int(dep.n)
-        total = float(np.asarray(dep.de)[:n].sum()) + float(np.asarray(dep.nuclear_mev).sum())
+        total = float(np.asarray(dep.de)[:n].astype(np.float64).sum()) + float(np.asarray(dep.nuclear_mev).sum())
         assert float(np.asarray(dep.lost_mev).sum()) == 0.0
-    assert np.isclose(total, 103.0, rtol=1e-8)
+    assert np.isclose(total, 103.0, rtol=tol)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_conversion_just_above_threshold_conserves_energy(dtype):
-    """A photon converting between 2 m_e and 2.2 m_e gives its pair exactly T - 2 m_e (up to v0.0.19 the sampler ran
+    """A photon converting between 2 m_e and 2.2 m_e gives its pair exactly T - 2 m_e (before this fix the sampler ran
     at 2.2 m_e there and created up to 0.1 MeV)."""
     me = em.ME
     with jax.enable_x64(True):
