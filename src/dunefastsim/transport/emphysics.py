@@ -7,6 +7,8 @@ Seltzer-Berger restricted radiative loss and photon cross sections (``ebrem``). 
 - bremsstrahlung above 1 GeV (``ebrem`` refuses T > 1 GeV): Tsai's complete-screening cross section (Y.-S. Tsai, Rev.
   Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the Ter-Mikaelian dielectric factor
   1 / (1 + k_p^2 / k^2); LPM suppression is negligible in argon (E_LPM ~ 100 TeV);
+- photons: by default (``photon_xs="gammasec"``, v0.0.19) Geant4 option 0's total cross sections from
+  ``hepsimkernels.gammasec``; the formulas below are option B's earlier photon tables (``photon_xs="legacy"``):
 - Compton scattering on free electrons: Klein-Nishina;
 - pair production in the nuclear and electron fields: Bethe-Heitler with the Butcher-Messel screening functions
   Phi1, Phi2, the Davies-Bethe-Maximon Coulomb correction above 50 MeV and the electron-field term xi(Z) (the form
@@ -336,7 +338,7 @@ def tables_fingerprint(tables) -> str:
 
 
 def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002, nk=281, nc=129,
-                 nx=129):
+                 nx=129, photon_xs="gammasec"):
     """Tables for liquid argon with delta production cut ``tcut`` and photon cut ``kcut`` (MeV).
 
     The Geant4 reference (DUNE ND production edep-sim settings, 500 um range cut) prints its LAr thresholds: e- 220.878
@@ -346,7 +348,11 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     (``KCUT_REFERENCE``, with photons tracked down to 4 keV, ``Config.k_track``) left deposited fraction, depth and
     radial containment unchanged against Geant4 (1 GeV electrons, 2026-11-22) and cost 30 % more time. Photon tables
     run from k_min (2 keV) with Klein-Nishina Compton, Bethe-Heitler pair and the Livermore photoelectric effect (no
-    Rayleigh scattering), so a lower kcut / k_track is a setting away."""
+    Rayleigh scattering), so a lower kcut / k_track is a setting away.
+
+    photon_xs "gammasec" (default, v0.0.19): Compton and conversion rates as Geant4's option 0 computes them
+    (hepsimkernels.gammasec: G4KleinNishinaCompton's Storm-Israel per-atom cross section, G4PairProductionRelModel's);
+    "legacy": the free-electron Klein-Nishina total and option B's own pair table (up to v0.0.18)."""
     from hepsimkernels import ebrem, eioni, emsc
 
     mat = lar_material()
@@ -428,8 +434,16 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
 
     k_nodes = np.geomspace(k_min, t_max, nk)
     lnk0, dlnk = np.log(k_min), np.log(t_max / k_min) / (nk - 1)
-    sig_c = N_E_MM3 * klein_nishina_xsec_per_electron(k_nodes)
-    sig_p = pair_xsec_table_per_mm(k_nodes)
+    if photon_xs == "gammasec":
+        from hepsimkernels import gammasec
+
+        sig_c = gammasec.compton_rate_per_mm(lar_material(), k_nodes)
+        sig_p = gammasec.conv_rate_per_mm(lar_material(), k_nodes)
+    elif photon_xs == "legacy":
+        sig_c = N_E_MM3 * klein_nishina_xsec_per_electron(k_nodes)
+        sig_p = pair_xsec_table_per_mm(k_nodes)
+    else:
+        raise ValueError(f"photon_xs: 'gammasec' or 'legacy', got {photon_xs!r}")
     sig_ph = N_ATOM_MM3 * 1e-22 * photoelectric_xsec_per_atom_barn(k_nodes)  # barn = 1e-22 mm^2
     from dunefastsim.transport import photonuclear_ar
 
