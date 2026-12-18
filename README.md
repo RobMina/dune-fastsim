@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.19)
+## Status (v0.0.20)
 
 | Piece | State |
 |---|---|
@@ -29,7 +29,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `steps.validate`, `dunefastsim steps-validate` | energy sums and containment of steps in a JAXTPC config's drift volumes |
 | `transport.parametric` (option A) | GFLASH parametric showers in liquid argon plus a leading track, a fluctuation ramp, a dE/dx spread and a photon conversion delay; differentiable, f32/f64; compared with Geant4 (below) |
 | `transport.compare` | option A or B against a Geant4 reference in the step format: deposited fraction, longitudinal and radial profiles, dE/dx, dE/dx over fixed lengths (3.72 mm pixel pitch, 10 mm), per energy bin |
-| `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) up to 1 GeV (Moller/Bhabha, Seltzer-Berger, Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), Tsai bremsstrahlung above, positron annihilation in flight (v0.0.8), Compton and conversion with Geant4 option 0's cross sections and final states (hepsimkernels.gammasec: G4KleinNishinaCompton, G4PairProductionRelModel with modified-Tsai directions, v0.0.19; option B's earlier Klein-Nishina and pair tables stay selectable), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
+| `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) (Moller/Bhabha, Seltzer-Berger up to 1 GeV and G4eBremsstrahlungRelModel with the LPM effect above (v0.0.20; Tsai bremsstrahlung above 1 GeV before), Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), positron annihilation in flight (v0.0.8), Compton and conversion with Geant4 option 0's cross sections and final states (hepsimkernels.gammasec: G4KleinNishinaCompton, G4PairProductionRelModel with modified-Tsai directions, v0.0.19; option B's earlier Klein-Nishina and pair tables stay selectable), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
 | `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16); `--source jaxtpc` gives lumen JAXTPC's recombination-corrected photons per deposit, with gradients in recombination and field through to the light (v0.0.17; below) |
@@ -392,6 +392,30 @@ absorption are still option B's (argon EPICS2014 and its photonuclear table). Th
 uniforms from the lane's key at the working precision, so float32 and float64 runs share their keys but not these draws:
 from the first Compton scattering or conversion on, the two precisions give different showers of the same primaries
 (statistically equivalent, not paired shower by shower).
+
+### Materials and the high-energy bremsstrahlung in option B (v0.0.20)
+
+Option B's liquid argon is now the reference's: the ND hall GDML's `LAr`, 1.400 g/cm3, with the mean excitation
+energy and Sternheimer parameters Geant4 11.4.0 computes for it (`transport.ndmaterials`, registered with
+hep-simkernels as `DUNE_ND:LAr`; option A uses the same density). Up to v0.0.19 it was G4_lAr (1.396 g/cm3), 0.3 %
+less matter per mm. `build_tables(material=..., photoelectric=...)` builds the tables for any of the GDML's module
+materials (`ndmaterials.get(<GDML name>)`) or another hep-simkernels `Material`; one outside `ndmaterials` is
+registered with hep-simkernels under its own name, which the tables carry to the device (so a name holds one set
+of constants per process: give a variant its own name).
+
+Above 1 GeV, electron and positron bremsstrahlung is Geant4's second model, G4eBremsstrahlungRelModel with the LPM
+effect (hepsimkernels.ebrem); `build_tables(brem_high="tsai")` (and `transport.compare --brem-high tsai`) keeps the
+v0.0.19 Tsai cross section.
+
+Compton and conversion final states run on their own lanes, `Config.gam_slots` (default 1024) photons at a time,
+through hepsimkernels' masked-lane helper, instead of on every lane each step; on CPU that made a shower about 6.5
+times faster than the all-lane form (`gam_slots=0`), in float32 and float64. The two forms compile to different
+programs, so last bits differ and, through a rejection test or a threshold, a shower can differ: they agree
+statistically, not shower by shower.
+
+`transport.compare` reports depths in units of X0 = 19.55 g/cm2 and radii in R_M = 12.62 g/cm2 at 1.400 g/cm3
+(139.64 mm, 90.14 mm; earlier reports used 140.0 and 90.43 mm), and adds a per-event block (`per_event`) and
+`--skip-events`.
 
 ### Known issue: two ND-LAr layouts
 

@@ -32,8 +32,12 @@ import time
 import h5py
 import numpy as np
 
-X0_MM = 140.0
-RM_PDG_MM = 90.43
+# Depth and radius units of the profiles: liquid argon at the GDML's 1.400 g/cm3 (v0.0.20; parametric.X0_LAR_CM),
+# PDG's X0 = 19.55 g/cm2 and R_M = 12.62 g/cm2 (9.04 cm at 1.396 g/cm3). Earlier v0.0.20 reports used 140.0 and
+# 90.43 mm (about 1.396 g/cm3): their mean depths in X0 read 0.26 % lower (the arms' ratio is the same), and
+# their binned profiles used those units.
+X0_MM = 10.0 * 19.55 / 1.400
+RM_PDG_MM = 10.0 * 12.62 / 1.400
 E_BINS_MEV = (30.0, 100.0, 300.0, 1000.0, 3000.0, 30000.0)
 T_EDGES = np.linspace(0.0, 25.0, 51)  # X0
 R_EDGES = np.linspace(0.0, 5.0, 51)  # R_M
@@ -272,7 +276,7 @@ def energy_batches(ke, budget_mev: float, b_max: int):
 
 def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed: int = 0, dtype: str = "float64",
         max_events: int | None = None, model: str = "A", b_config=None, b_tables=None, b_batch: int = 1,
-        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True) -> dict:
+        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True, skip_events: int = 0) -> dict:
     """Compare option A (``model="A"``) or option B (``"B"``) with the reference; return a JSON-able report.
 
     Option B runs ``b_batch`` showers per call (B2; padded with zero-energy primaries so one compile serves all
@@ -290,18 +294,21 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
     r = np.array([v["geometry"]["ranges"] for v in config["volumes"]], dtype=np.float64) * 10.0
     lo, hi = r[:, :, 0] - 1e-3, r[:, :, 1] + 1e-3
     vtx, direc, ke = primaries(ref_path)
-    n = len(ke) if max_events is None else min(max_events, len(ke))
-    vtx, direc, ke = vtx[:n], direc[:n], ke[:n]
+    # events skip_events .. skip_events + n - 1 of the reference: option B's keyed streams make each shower depend on
+    # its own primary and the seed only, so a run split by skip_events gives the same showers as one run with the same
+    # buffer sizes on the same device (another compiled program can change last bits, and so a shower)
+    n = len(ke) - skip_events if max_events is None else min(max_events, len(ke) - skip_events)
+    vtx, direc, ke = (v[skip_events:skip_events + n] for v in (vtx, direc, ke))
 
     ref_rows, dedx = [], []
     with h5py.File(ref_path, "r") as f:
         for i in range(n):
-            s = f["pstep/lar_vol"][i]
+            s = f["pstep/lar_vol"][skip_events + i]
             pos = np.column_stack([s["x"], s["y"], s["z"]]).astype(np.float64)
             de = s["de"].astype(np.float64)
             tracks = None
             if model == "B":
-                tracks = (s["track_id"], s["t"].astype(np.float64), s["pdg"], int(f["primary/geant4"][i]["track_id"][0]))
+                tracks = (s["track_id"], s["t"].astype(np.float64), s["pdg"], int(f["primary/geant4"][skip_events + i]["track_id"][0]))
             ref_rows.append(summarize(pos, de, vtx[i], direc[i], s["dx"].astype(np.float64), tracks))
             ok = s["dx"] > 0.05  # mm; drop zero-length steps
             if len(dedx) < 2_000_000:
@@ -377,7 +384,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             m = inside(pos[j], lo, hi)
             a_rows.append(summarize(pos[j][m], de[j][m], vtx[i], direc[i], dxa[j][m]))
 
-    report = {"events": int(n), "model": model, "n_pairs": n_pairs, "dtype": dtype, "option_B": b_stats,
+    report = {"events": int(n), "skip_events": int(skip_events), "model": model, "n_pairs": n_pairs, "dtype": dtype, "option_B": b_stats,
               "timing_s": {"first_batch_incl_compile": t_compile,
                            "per_shower_after_compile": t_run / max(n - batch, 1),
                            "device": str(jax.devices()[0])},
@@ -385,6 +392,13 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
               if len(dedx) else None,
               "option_A_dedx_MeV_cm": pm.DEDX_MIP_MEV_CM,
               "t_edges_x0": T_EDGES.tolist(), "r_edges_rm": R_EDGES.tolist(), "bins": {}}
+    # per event, for statistical errors on the pooled quantities (pooled mean depth = sum(edep_t) / sum(edep)) and for
+    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth sum [MeV X0]
+    report["per_event"] = {"ke_mev": np.asarray(ke, float).tolist()}
+    for arm, rows in (("geant4", ref_rows), (f"option_{model}", a_rows)):
+        report["per_event"][arm] = {"edep_mev": [float(r["edep"]) for r in rows],
+                                    "edep_t_mev_x0": [float(r["edep"] * r["t_mean"]) if r["edep"] > 0 else 0.0
+                                                      for r in rows]}
     edges = list(E_BINS_MEV)
     for lo_e, hi_e in [(edges[0], edges[-1])] + list(zip(edges[:-1], edges[1:])):
         sel = np.where((ke >= lo_e) & (ke < hi_e))[0]
@@ -475,6 +489,7 @@ def main(argv=None) -> int:
     p.add_argument("--n-pairs", type=int, default=2048)
     p.add_argument("--dtype", default="float64", choices=["float32", "float64"])
     p.add_argument("--max-events", type=int, default=None)
+    p.add_argument("--skip-events", type=int, default=0, help="start at this event of the reference")
     p.add_argument("--model", default="A", choices=["A", "B"])
     p.add_argument("--n-cap", type=int, default=2048)
     p.add_argument("--m-cap", type=int, default=1 << 18)
@@ -490,6 +505,10 @@ def main(argv=None) -> int:
     p.add_argument("--kcut", type=float, default=0.1,
                    help="option B: bremsstrahlung photon cut (MeV; the reference's is 0.00441638)")
     p.add_argument("--k-track", type=float, default=0.1, help="option B: photons below are absorbed in place (MeV)")
+    p.add_argument("--brem-high", default="ebrem_rel", choices=["ebrem_rel", "tsai"],
+                   help="option B: bremsstrahlung above 1 GeV (tsai: Tsai's cross section, the v0.0.19 model)")
+    p.add_argument("--gam-slots", type=int, default=1024,
+                   help="option B: Compton / conversion final states on their own lanes, this many at a time (0: all lanes)")
     a = p.parse_args(argv)
     with open(a.config) as fh:
         cfg = yaml.safe_load(fh)
@@ -497,12 +516,12 @@ def main(argv=None) -> int:
     if a.model == "B":
         from dunefastsim.transport import cascade as cs
         b_cfg = cs.Config(n_cap=a.n_cap, m_cap=a.m_cap, fill=a.fill, s_max=a.s_max, fluctuate=not a.no_fluct,
-                          fluct_model=a.fluct, k_track=a.k_track)
+                          fluct_model=a.fluct, k_track=a.k_track, gam_slots=a.gam_slots)
     b_tab = None
-    if a.model == "B" and (a.tcut, a.kcut) != (0.22, 0.1):
+    if a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
         from dunefastsim.transport import emphysics as em
-        b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut)
-    rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, model=a.model, b_config=b_cfg,
+        b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut, brem_high=a.brem_high)
+    rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, skip_events=a.skip_events, model=a.model, b_config=b_cfg,
               b_tables=b_tab,
               b_batch=a.b_batch, b_budget_mev=1000.0 * a.b_budget_gev, b_edepsim_merge=not a.no_merge)
     with open(a.out, "w") as fh:

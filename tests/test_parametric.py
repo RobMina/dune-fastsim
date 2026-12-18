@@ -20,7 +20,7 @@ def test_gamma_quantile_inverts_cdf(alpha):
 
 
 def test_material_constants():
-    assert np.isclose(pm.X0_LAR_CM, 14.0, atol=0.01)
+    assert pm.RHO_LAR == 1.4 and np.isclose(pm.X0_LAR_CM, 13.96, atol=0.01)  # the GDML's LAr (v0.0.20)
     assert 28.0 < pm.EC_MEV < 30.0 and 9.5 < pm.RM_CM < 10.5  # GFLASH definitions (PDG: 32.84 MeV, 9.04 cm)
 
 

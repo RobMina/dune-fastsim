@@ -85,40 +85,50 @@ class Tables(NamedTuple):
     tcut: jax.Array
     kcut: jax.Array
     x0_mm: jax.Array
-    mc: tuple  # hepsimkernels.eloss_jax.MatConsts of liquid argon (fluctuation constants)
-    gam: object = None  # hepsimkernels.gammasec_jax.GamTable of liquid argon (photon_model "gammasec")
+    mc: tuple  # hepsimkernels.eloss_jax.MatConsts of the tables' material (fluctuation constants)
+    gam: object = None  # hepsimkernels.gammasec_jax.GamTable of the tables' material (photon_model "gammasec")
+    msc_z: jax.Array = 18.0  # nuclear charge of the mixed scattering's element (HostTables.msc_z)
 
 
 def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
     f = lambda a: jnp.asarray(a, dtype)  # noqa: E731
     from hepsimkernels import eloss_jax
 
-    from dunefastsim.transport.emphysics import lar_material
+    from dunefastsim.transport.emphysics import material
 
-    mc = eloss_jax.consts(lar_material())
+    mat = material(h.material)
+    mc = eloss_jax.consts(mat)
     mc = type(mc)(*(f(v) for v in mc))
     return Tables(f(h.lnt0), f(h.dlnt), f(h.t_nodes), f(h.dedx), f(h.rng), f(h.sig_brem), f(h.sig_delta),
                   f(h.sig_annih), f(h.brem_q), f(h.delta_q), f(h.lam1), f(h.msc_k), f(h.msc_s), f(h.msc_ue),
                   f(h.msc_env), f(h.mott_coef), f(h.msc_ffa), f(h.wentzel_lnq), f(h.wentzel_lna), f(h.lnk0), f(h.dlnk),
                   f(h.sig_compton), f(h.sig_pair), f(h.sig_photo), f(h.sig_pnuc), f(h.compton_q), f(h.pair_q), f(h.tcut), f(h.kcut), f(h.x0_mm), mc,
-                  _gamtable(dtype))
+                  _gamtable(dtype, mat), f(h.msc_z))
 
 
-def _gamtable(dtype):
-    """hepsimkernels.gammasec_jax's tables for liquid argon (its sample_conv reads the element data from them).
+def _gamtable(dtype, mat=None):
+    """hepsimkernels.gammasec_jax's tables for the material (default liquid argon; its sample_conv reads the element
+    data from them).
     ``dtype`` is not used: gammasec_jax computes in the dtype of the energies it is given."""
     from hepsimkernels import gammasec_jax
 
     from dunefastsim.transport.emphysics import lar_material
 
-    return gammasec_jax.table([lar_material()])
+    return gammasec_jax.table([lar_material() if mat is None else mat])
 
 
-def _gammasec(tb, step_key, T, d, gamma):
-    """Compton and conversion final states of every lane from hepsimkernels.gammasec_jax (Geant4 11 option 0:
-    G4KleinNishinaCompton, G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key
-    (its stream's step key), so the keyed showers stay batch-invariant. Lanes that are not photons get placeholder
-    energies; their results are not used. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp)."""
+def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, slots=0):
+    """Compton and conversion final states from hepsimkernels.gammasec_jax (Geant4 11 option 0: G4KleinNishinaCompton,
+    G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key (its stream's step key), so
+    the keyed showers stay batch-invariant. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp).
+
+    slots > 0 (Config.gam_slots, v0.0.20): Compton only on the is_comp lanes and conversion only on the is_pair lanes,
+    ``slots`` lanes at a time (hepsimkernels.device.masked.apply_masked, no lane dropped); other lanes keep ``fill``
+    (the same 8 arrays). Those lanes run the same per-lane program as in the all-lanes form; XLA compiles it per width,
+    so the last bits can differ and, through a rejection test, a lane's sample: the two forms give statistically
+    equivalent showers, not the same showers. slots 0: every lane, both samplers
+    (v0.0.19; lanes that are not photons get placeholder energies, their results unused), about 6.5x slower per shower
+    on CPU at n_cap 16384."""
     from hepsimkernels import gammasec_jax as GJ
 
     keys = jax.random.wrap_key_data(jnp.stack([(step_key >> jnp.uint64(32)).astype(jnp.uint32),
@@ -130,14 +140,21 @@ def _gammasec(tb, step_key, T, d, gamma):
     ep = jnp.where(gamma, jnp.maximum(T, 2.0 * ME), 10.0)
     m0 = jnp.zeros((1,), jnp.int32)
 
-    def one(k, e_c, e_p, u):
-        kc, kp = jax.random.split(k)
+    def compton(kc, e_c, u):
         c = GJ.sample_compton(kc, e_c[None], u[None])
-        p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
-        return (c["e_gamma"][0], c["dir_gamma"][0], c["ke_e"][0], c["dir_e"][0], p["ke_minus"][0], p["ke_plus"][0],
-                p["dir_minus"][0], p["dir_plus"][0])
+        return c["e_gamma"][0], c["dir_gamma"][0], c["ke_e"][0], c["dir_e"][0]
 
-    return jax.vmap(one)(keys, ec, ep, d)
+    def conv(kp, e_p, u):
+        p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
+        return p["ke_minus"][0], p["ke_plus"][0], p["dir_minus"][0], p["dir_plus"][0]
+
+    kc, kp = jax.vmap(jax.random.split, out_axes=1)(keys)
+    if slots <= 0:
+        return jax.vmap(compton)(kc, ec, d) + jax.vmap(conv)(kp, ep, d)
+    from hepsimkernels.device.masked import apply_masked
+
+    return (apply_masked(jax.vmap(compton), is_comp, (kc, ec, d), slots, fill[:4])
+            + apply_masked(jax.vmap(conv), is_pair, (kp, ep, d), slots, fill[4:]))
 
 
 class Config(NamedTuple):
@@ -162,6 +179,9 @@ class Config(NamedTuple):
     tsai_angles: bool = True  # brem / pair angles (B1); False: collinear (B0)
     photon_model: str = "gammasec"  # Compton and conversion final states: hepsimkernels.gammasec_jax (Geant4 option 0,
     # v0.0.19) or "tables" (option B's own inverse-CDF tables and Tsai angles, up to v0.0.18)
+    gam_slots: int = 1024  # gammasec on the Compton / conversion lanes only, this many at a time (v0.0.20); 0: every
+    # lane, both samplers (v0.0.19's form, statistically the same showers, about 6.5x slower per shower on CPU at n_cap
+    # 16384: 2.12 against 0.33 s in float32, 2.80 against 0.43 s in float64, 100 reference events)
     fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
 
 
@@ -261,7 +281,7 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
     ue = jnp.clip(_e_tab(tb.msc_ue, pos, lnt, tb.lnt0, tb.dlnt), 0.0, 2.0)
     env = jnp.maximum(_e_tab(tb.msc_env, pos, lnt, tb.lnt0, tb.dlnt), 1e-6)
     lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, lnt, tb.lnt0, tb.dlnt))
-    zz = 18.0
+    zz = tb.msc_z
     s = jnp.maximum(s, 1e-12)
     # boundary: Rutherford rate of collisions above u_c = min(Sigma_1 / C1, mu_max / s)
     rate = jnp.minimum(1.0 / (cfg.msc_c1 * lam), cfg.msc_mu_max / s)
@@ -552,7 +572,8 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     T_pm = jnp.maximum(eps_p * T - ME, 0.0)
     T_pp = jnp.maximum((1.0 - eps_p) * T - ME, 0.0)
     if cfg.photon_model == "gammasec":  # Geant4 option 0's final states (hepsimkernels.gammasec_jax), keyed per lane
-        k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(tb, step_key, T, d, gamma)
+        k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(
+            tb, step_key, T, d, gamma, is_comp, is_pair, (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d, d), cfg.gam_slots)
     elif cfg.photon_model != "tables":
         raise ValueError(f"photon_model: 'gammasec' or 'tables', got {cfg.photon_model!r}")
     t_after_g = st.t + s_g / C_MM_NS
