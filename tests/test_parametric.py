@@ -1,4 +1,4 @@
-"""Option A parametric showers: energy, profiles, gradients, both dtypes. Run on UVA (CPU is enough)."""
+"""Option A parametric showers: energy, profiles, gradients, both dtypes. Run on the batch cluster (CPU is enough)."""
 
 import jax
 import numpy as np

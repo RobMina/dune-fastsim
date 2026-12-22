@@ -1,5 +1,5 @@
 """dunefastsim.light.compat: the names lumen 0.2 uses that JAX 0.12 removed, put back and behaving as before. lumen
-itself is checked against its own test suite on UVA (README, "JAX 0.12"), not here."""
+itself is checked against its own test suite on the batch cluster (README, "JAX 0.12"), not here."""
 
 import jax
 import jax.numpy as jnp
