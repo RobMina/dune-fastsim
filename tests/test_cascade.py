@@ -53,6 +53,37 @@ def test_tsai_matches_seltzer_berger_at_1gev():
     assert np.isclose(ts_dedx, sb_dedx, rtol=0.1), (ts_dedx, sb_dedx)
 
 
+def test_brem_above_1gev_is_ebrem_rel(host):
+    """Above 1 GeV the brem rates are hepsimkernels.ebrem's handover to ebrem_rel (v0.0.20), continuous at 1 GeV,
+    and the brem photon CDF there is still a proper inverse CDF."""
+    from hepsimkernels import ebrem
+    mat = em.lar_material()
+    t = host.t_nodes
+    hi = t > em.T_SB_MAX
+    for ip, pos in enumerate((False, True)):
+        assert np.allclose(host.sig_brem[ip, hi], ebrem.xsec_per_mm(mat, t[hi], 0.1, positron=pos), rtol=1e-12)
+    # no step at 1 GeV: the node-to-node change across it is like its neighbours'
+    j = int(np.searchsorted(t, em.T_SB_MAX))
+    for ip in (0, 1):                                           # electrons and positrons
+        steps = np.diff(np.log(host.sig_brem[ip, j - 3:j + 4]))
+        assert np.ptp(steps) < 0.01, (ip, steps)
+    assert np.all(np.isfinite(host.brem_q[:, hi]))
+
+
+def test_brem_high_tsai_keeps_the_old_tables():
+    small = dict(nt=41, nk=41, nc=17, nx=17)
+    old = em.build_tables(brem_high="tsai", **small)
+    new = em.build_tables(**small)
+    lo, hi = old.t_nodes <= em.T_SB_MAX, old.t_nodes > em.T_SB_MAX
+    assert np.allclose(old.sig_brem[0, hi], em.tsai_xsec_per_mm(old.t_nodes[hi], 0.1, em.atoms(em.lar_material())),
+                       rtol=1e-12)
+    for f in ("dedx", "sig_brem", "brem_q"):
+        assert np.array_equal(getattr(old, f)[:, lo], getattr(new, f)[:, lo]), f
+    assert np.allclose(old.sig_brem[:, hi], new.sig_brem[:, hi], rtol=0.1)
+    with pytest.raises(ValueError):
+        em.build_tables(brem_high="bethe-heitler", **small)
+
+
 def test_inverse_cdf_tables_monotone(host):
     for q in (host.brem_q, host.delta_q):
         assert np.all(np.diff(q, axis=-1) >= -1e-12) and q.min() >= -1e-12 and q.max() <= 1 + 1e-12

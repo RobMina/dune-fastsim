@@ -1,12 +1,13 @@
 """Host-side (NumPy) electromagnetic physics for option B in liquid argon: cross sections and sampling tables.
 
-Electrons and positrons up to 1 GeV come from ``hepsimkernels`` (Geant4 11.3.2-matched kernels, validated in
-mu2e-fastsim against Geant4 and NIST ESTAR): Moller/Bhabha restricted loss and delta cross sections (``eioni``),
-Seltzer-Berger restricted radiative loss and photon cross sections (``ebrem``). Written here, from published formulas:
+Electrons and positrons come from ``hepsimkernels`` (Geant4 11.3.2-matched kernels, validated in mu2e-fastsim against
+Geant4 and NIST ESTAR): Moller/Bhabha restricted loss and delta cross sections (``eioni``), restricted radiative loss
+and photon cross sections (``ebrem``: Seltzer-Berger up to 1 GeV, G4eBremsstrahlungRelModel with the LPM effect above,
+from v0.0.20). Written here, from published formulas:
 
-- bremsstrahlung above 1 GeV (``ebrem`` refuses T > 1 GeV): Tsai's complete-screening cross section (Y.-S. Tsai, Rev.
-  Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the Ter-Mikaelian dielectric factor
-  1 / (1 + k_p^2 / k^2); LPM suppression is negligible in argon (E_LPM ~ 100 TeV);
+- bremsstrahlung above 1 GeV up to v0.0.19, kept as ``build_tables(brem_high="tsai")``: Tsai's complete-screening
+  cross section (Y.-S. Tsai, Rev. Mod. Phys. 46 (1974) 815, eq. 3.83) with the Coulomb correction and the
+  Ter-Mikaelian dielectric factor 1 / (1 + k_p^2 / k^2); Tsai's radiation length (``radiation_length_mm``);
 - photons: by default (``photon_xs="gammasec"``, v0.0.19) Geant4 option 0's total cross sections from
   ``hepsimkernels.gammasec``; the formulas below are option B's earlier photon tables (``photon_xs="legacy"``):
 - Compton scattering on free electrons: Klein-Nishina;
@@ -32,12 +33,14 @@ ALPHA = 1.0 / 137.035999
 N_A = 6.02214076e23
 MIGDAL = 4.0 * np.pi * RE_MM * LAMBDAE_MM ** 2  # mm^3: k_p^2 = MIGDAL n_e E_tot^2
 
-# Liquid argon (G4_lAr): density, mean excitation energy, Sternheimer density-effect parameters
-# (-C, X0, X1, a, m, delta0) for liquid argon from Sternheimer, Berger & Seltzer, At. Data Nucl. Data Tables 30 (1984).
+# Liquid argon as the Geant4 reference has it (v0.0.20): DUNE's hall GDML material "LAr", 1.400 g/cm3, with the mean
+# excitation energy and Sternheimer density-effect parameters (C, X0, X1, a, m, delta0) Geant4 11.4.0 computes for it
+# (dunefastsim.transport.ndmaterials, which lar_material returns). Up to v0.0.19 option B used G4_lAr (1.396 g/cm3,
+# the NIST table's C = 5.2146, a = 0.19559): 0.3 % less matter per mm than the reference.
 Z_AR, A_AR = 18, 39.948
-RHO_LAR = 1.396
+RHO_LAR = 1.4
 I_LAR_EV = 188.0
-STERNHEIMER_LAR = (5.2146, 0.2, 3.0, 0.19559, 3.0, 0.0)
+STERNHEIMER_LAR = (5.2117612, 0.2, 3.0, 0.19545951, 3.0, 0.0)
 
 # Photoelectric effect in argon as Geant4's option-0 physics computes it (G4LivermorePhotoElectricModel, Geant4 11.4.0,
 # ComputeCrossSectionPerAtom), from G4EMLOW 8.8 livermore/phot_epics2014 (EPICS2014) for Z = 18: the last-shell rows
@@ -80,19 +83,52 @@ PE_AR_SIGMA_E3 = np.array([
 N_ATOM_MM3 = RHO_LAR * N_A / A_AR * 1e-3  # atoms per mm^3
 N_E_MM3 = Z_AR * N_ATOM_MM3
 
-T_SB_MAX = 1000.0  # hepsimkernels.ebrem's upper limit
+T_SB_MAX = 1000.0  # hepsimkernels.ebrem's Seltzer-Berger limit (ebrem_rel above)
 
 
 def lar_material():
-    """The G4_lAr material, registered with hepsimkernels (idempotent)."""
+    """Option B's liquid argon: the GDML's LAr as Geant4 builds it (ndmaterials "LAr", registered as DUNE_ND:LAr)."""
+    from dunefastsim.transport import ndmaterials
+
+    return ndmaterials.get("LAr")
+
+
+def material(name):
+    """A table material by its hepsimkernels name: a module material of dunefastsim.transport.ndmaterials
+    ("DUNE_ND:<GDML name>", liquid argon "DUNE_ND:LAr"), else a material registered in hepsimkernels.materials (e.g.
+    "G4_lAr", option B's liquid argon up to v0.0.19)."""
+    from dunefastsim.transport import ndmaterials
+
+    if name.startswith(ndmaterials.PREFIX):
+        return ndmaterials.get(name[len(ndmaterials.PREFIX):])
     from hepsimkernels import materials as mats
 
-    m = mats.Material("G4_lAr", RHO_LAR, I_LAR_EV, {"Ar": 1.0}, sternheimer=STERNHEIMER_LAR)
     try:
-        return mats.get("G4_lAr")
+        return mats.get(name)
     except KeyError:
-        mats.register(m)
-        return mats.get("G4_lAr")
+        raise KeyError(f"material {name!r}: neither {ndmaterials.PREFIX}<GDML name> nor a hepsimkernels material") \
+            from None
+
+
+def atoms(mat):
+    """((Z, atoms per mm^3), ...) of a hepsimkernels Material's elements, in its fraction order. For liquid argon this
+    is ((18, N_ATOM_MM3),) to the last bit."""
+    from hepsimkernels import materials as mats
+
+    out = []
+    for sym, w in mat.fractions.items():
+        z, a = mats.ELEMENTS[sym]
+        out.append((z, mat.rho * N_A / a * 1e-3 * w))
+    return tuple(out)
+
+
+def _sum(terms):
+    """Sum of a non-empty sequence of arrays, the first one unchanged (one element: its term to the last bit)."""
+    terms = list(terms)
+    total = terms[0]
+    for t in terms[1:]:
+        total = total + t
+    return total
 
 
 # --------------------------------------------------------------------------------------------------------- Coulomb
@@ -102,24 +138,35 @@ def coulomb_fc(z=Z_AR):
     return a2 * (1.0 / (1.0 + a2) + 0.20206 - 0.0369 * a2 + 0.0083 * a2 ** 2 - 0.002 * a2 ** 3)
 
 
+# Tsai's L_rad, L'_rad for Z = 1..4 (Rev. Mod. Phys. 46 (1974) 815, table B.2; Thomas-Fermi-Dirac above Z = 4)
+_LRAD_LIGHT = {1: (5.31, 6.144), 2: (4.79, 5.621), 3: (4.74, 5.805), 4: (4.71, 5.924)}
+
+
+def _lrad(z):
+    if z in _LRAD_LIGHT:
+        return _LRAD_LIGHT[z]
+    return np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+
+
 def radiation_length_g_cm2(z=Z_AR, a=A_AR):
     """Tsai's radiation length: 1/X0 = 4 alpha r_e^2 N_A/A [Z^2 (L_rad - f_c) + Z L'_rad]."""
-    l_rad, l_rad_p = np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+    l_rad, l_rad_p = _lrad(z)
     re_cm = RE_MM / 10.0
     inv = 4 * ALPHA * re_cm ** 2 * N_A / a * (z * z * (l_rad - coulomb_fc(z)) + z * l_rad_p)
     return 1.0 / inv
 
 
-# ------------------------------------------------------------------------------------------- brem above 1 GeV (Tsai)
-def tsai_dsigma_dk(k, t, z=Z_AR):
-    """Complete-screening bremsstrahlung dsigma/dk per atom [mm^2/MeV] with the dielectric factor; k < T."""
+# ---------------------------------------------------------------------------- brem above 1 GeV (Tsai, brem_high="tsai")
+def tsai_dsigma_dk(k, t, z=Z_AR, n_e=N_E_MM3):
+    """Complete-screening bremsstrahlung dsigma/dk per atom [mm^2/MeV] with the dielectric factor of a medium of n_e
+    electrons per mm^3; k < T."""
     k = np.asarray(k, float)
     etot = t + ME
     y = k / etot
-    l_rad, l_rad_p = np.log(184.15 * z ** (-1 / 3)), np.log(1194.0 * z ** (-2 / 3))
+    l_rad, l_rad_p = _lrad(z)
     body = ((4 / 3 - 4 / 3 * y + y * y) * (z * z * (l_rad - coulomb_fc(z)) + z * l_rad_p)
             + (1 - y) * (z * z + z) / 9.0)
-    kp2 = MIGDAL * N_E_MM3 * etot ** 2
+    kp2 = MIGDAL * n_e * etot ** 2
     return 4 * ALPHA * RE_MM ** 2 * body / k * (k * k / (k * k + kp2))
 
 
@@ -131,21 +178,26 @@ def _ln_integral(f, a, b, n=400):
     return np.trapezoid(v, np.log(k), axis=-1)
 
 
-def tsai_xsec_per_mm(t, kmin):
-    """Photons above kmin per mm (T array)."""
+def tsai_xsec_per_mm(t, kmin, atoms=None):
+    """Photons above kmin per mm (T array). atoms: ((Z, atoms per mm^3), ...) of the medium (default liquid argon)."""
+    atoms = ((Z_AR, N_ATOM_MM3),) if atoms is None else atoms
+    n_e = _sum([z * n for z, n in atoms])
     t = np.atleast_1d(np.asarray(t, float))
     kmin = np.broadcast_to(np.asarray(kmin, float), t.shape)
-    out = np.where(t > kmin, N_ATOM_MM3 * _ln_integral(lambda k: tsai_dsigma_dk(k, t[..., None]),
-                                                        np.minimum(kmin, t), t), 0.0)
-    return out
+    tot = _sum([n * _ln_integral(lambda k, z=z: tsai_dsigma_dk(k, t[..., None], z, n_e), np.minimum(kmin, t), t)
+                for z, n in atoms])
+    return np.where(t > kmin, tot, 0.0)
 
 
-def tsai_dedx_restricted(t, kcut):
-    """Radiative loss to photons below kcut [MeV/mm] (T array)."""
+def tsai_dedx_restricted(t, kcut, atoms=None):
+    """Radiative loss to photons below kcut [MeV/mm] (T array). atoms: as tsai_xsec_per_mm."""
+    atoms = ((Z_AR, N_ATOM_MM3),) if atoms is None else atoms
+    n_e = _sum([z * n for z, n in atoms])
     t = np.atleast_1d(np.asarray(t, float))
     kmax = np.minimum(kcut, t)
     kmin = np.full_like(t, 1e-6)
-    return N_ATOM_MM3 * _ln_integral(lambda k: k * tsai_dsigma_dk(k, t[..., None]), kmin, kmax)
+    return _sum([n * _ln_integral(lambda k, z=z: k * tsai_dsigma_dk(k, t[..., None], z, n_e), kmin, kmax)
+                 for z, n in atoms])
 
 
 # ------------------------------------------------------------------------------------------------------- Compton
@@ -288,6 +340,8 @@ class HostTables:
     tcut: float
     kcut: float
     x0_mm: float
+    material: str = "DUNE_ND:LAr"  # hepsimkernels name of the material (emphysics.material resolves it)
+    msc_z: float = 18.0  # nuclear charge of the mixed scattering's one-element stand-in (Z for one element)
 
     def as_dict(self):
         return dict(self.__dict__)
@@ -337,9 +391,40 @@ def tables_fingerprint(tables) -> str:
     return content_fingerprint(tables)
 
 
+def radiation_length_mm(mat):
+    """Radiation length [mm] of a hepsimkernels Material: Tsai's per element, 1/X0 = sum_i w_i / X0_i in g/cm^2."""
+    from hepsimkernels import materials as mats
+
+    els = [(mats.ELEMENTS[sym], w) for sym, w in mat.fractions.items()]
+    if len(els) == 1:
+        (z, a), _ = els[0]
+        return radiation_length_g_cm2(z, a) / mat.rho * 10.0
+    inv = sum(w / radiation_length_g_cm2(z, a) for (z, a), w in els)
+    return 1.0 / inv / mat.rho * 10.0
+
+
+def _msc_stand_in(mat, z_, s_, k_, t_nodes, pos):
+    """One-element stand-in for the mixed scattering of a compound (the device samples one screened-Rutherford
+    element): prefactor sum_i k_i, nuclear charge Z = sum_i k_i Z_i / sum_i k_i (so nuclear and electron rates add up
+    over the elements), screening ln s = sum_i w_i ln s_i with w_i = k_i (Z_i + 1) (the first transport cross section
+    at small screening), the Mott fit and envelope of round(Z) and the form-factor constant of the A^0.54 average
+    weighted by nuclear rates. One element: its own values. Returns (k, s, Z, env)."""
+    from hepsimkernels import emsc
+
+    if len(z_) == 1:
+        return k_[0], s_[0], float(z_[0]), emsc.mott_envelope(z_, t_nodes, pos)[0]
+    z = np.asarray(z_, float)[:, None]
+    k = k_.sum(axis=0)
+    zeff = (k_ * z).sum(axis=0) / k
+    w = k_ * (z + 1.0)
+    s = np.exp((w * np.log(s_)).sum(axis=0) / w.sum(axis=0))
+    zm = float(np.round(np.median(zeff)))
+    return k, s, float(np.median(zeff)), emsc.mott_envelope([zm], t_nodes, pos)[0]
+
+
 def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002, nk=281, nc=129,
-                 nx=129, photon_xs="gammasec"):
-    """Tables for liquid argon with delta production cut ``tcut`` and photon cut ``kcut`` (MeV).
+                 nx=129, photon_xs="gammasec", material=None, photoelectric=None, brem_high="ebrem_rel"):
+    """Tables for liquid argon (or ``material``) with delta production cut ``tcut`` and photon cut ``kcut`` (MeV).
 
     The Geant4 reference (DUNE ND production edep-sim settings, 500 um range cut) prints its LAr thresholds: e- 220.878
     keV, e+ 215.258 keV, gamma 4.41638 keV. tcut 0.22 MeV sets where the fluctuated restricted loss ends, so it
@@ -352,13 +437,51 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
 
     photon_xs "gammasec" (default, v0.0.19): Compton and conversion rates as Geant4's option 0 computes them
     (hepsimkernels.gammasec: G4KleinNishinaCompton's Storm-Israel per-atom cross section, G4PairProductionRelModel's);
-    "legacy": the free-electron Klein-Nishina total and option B's own pair table (up to v0.0.18)."""
+    "legacy": the free-electron Klein-Nishina total and option B's own pair table (up to v0.0.18), liquid argon only.
+
+    material (B4, v0.0.20): a hepsimkernels Material (default option B's liquid argon, the GDML's LAr; the module
+    materials are dunefastsim.transport.ndmaterials.get(<GDML name>)). Ionisation, bremsstrahlung, multiple
+    scattering, annihilation, Compton and conversion rates take the material's elements; pair energy sharing samples
+    the elements' Bethe-Heitler mixture; the mixed scattering of a compound is a one-element stand-in
+    (_msc_stand_in). photoelectric: a function (Z, k MeV) -> barn per atom for elements other
+    than argon (argon: option B's Livermore fit), e.g. from hepsimkernels.photoelectric; a material with other elements
+    needs one. Photonuclear absorption is argon's only (photonuclear_ar): zero on other nuclei. With the material
+    G4_lAr (1.396 g/cm3, NIST density effect) the tables are meant to be v0.0.19's; that is not tested. v0.0.20's
+    liquid argon is the GDML's (1.400 g/cm3, Geant4's computed density effect), so its tables changed. A material
+    outside ndmaterials is registered with hepsimkernels.materials under its name (the tables carry the name), so a name
+    holds one set of constants per process: a variant needs its own name.
+
+    brem_high "ebrem_rel" (default, v0.0.20): above 1 GeV bremsstrahlung is Geant4's second model,
+    G4eBremsstrahlungRelModel with the LPM effect, as hepsimkernels.ebrem hands it over (with the process tables'
+    continuity factor at 1 GeV); "tsai": option B's own complete-screening Tsai cross section there (up to v0.0.19)."""
+    if brem_high not in ("ebrem_rel", "tsai"):
+        raise ValueError(f"brem_high must be 'ebrem_rel' or 'tsai', not {brem_high!r}")
     from hepsimkernels import ebrem, eioni, emsc
 
-    mat = lar_material()
+    mat = lar_material() if material is None else material
+    from dunefastsim.transport import ndmaterials
+    from hepsimkernels import materials as mats
+
+    els = atoms(mat)
+    n_e = _sum([z * n for z, n in els])
+    if photoelectric is None and any(z != Z_AR for z, _ in els):
+        raise ValueError(f"material {mat.name!r} has elements other than argon: pass photoelectric=(Z, k) -> barn")
+    # The tables carry the material's name, and device_tables resolves it (material), so a name stands for one set of
+    # constants per process: an ndmaterials name must be ndmaterials' own material, and any other is registered with
+    # hepsimkernels (once validated), where the same name with other constants is an error (a variant needs its own
+    # name).
+    if mat.name.startswith(ndmaterials.PREFIX):
+        if ndmaterials.get(mat.name[len(ndmaterials.PREFIX):]) != mat:  # (the argument `material` shadows material())
+            raise ValueError(f"material {mat.name!r}: an {ndmaterials.PREFIX} name with constants other than "
+                             "ndmaterials' (give the variant its own name)")
+    elif mat.name in mats.BY_NAME and mats.BY_NAME[mat.name] != mat:
+        raise ValueError(f"material {mat.name!r} is registered with other constants (give the variant its own name)")
     t_nodes = np.geomspace(t_min, t_max, nt)
     lnt0, dlnt = np.log(t_min), np.log(t_max / t_min) / (nt - 1)
-    sb = t_nodes <= T_SB_MAX
+    # the nodes ebrem computes: all of them (above 1 GeV it hands the tracks to ebrem_rel), or, with brem_high
+    # "tsai", those up to its Seltzer-Berger limit
+    sb = t_nodes <= (np.inf if brem_high == "ebrem_rel" else T_SB_MAX)
+    k_top = max(t_max, T_SB_MAX) if brem_high == "ebrem_rel" else T_SB_MAX
     c_nodes = np.linspace(0.0, 1.0, nc)
     x = np.linspace(0.0, 1.0, nx)
 
@@ -371,28 +494,33 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         ion = eioni.dedx_restricted(mat, t_nodes, tcut, positron=pos)
         rad = np.zeros(nt)
         rad[sb] = ebrem.dedx_restricted(mat, t_nodes[sb], kcut, positron=pos)
-        rad[~sb] = tsai_dedx_restricted(t_nodes[~sb], kcut)
+        if not sb.all():
+            rad[~sb] = tsai_dedx_restricted(t_nodes[~sb], kcut, els)
         dedx[ip] = ion + rad
         sig_d[ip] = eioni.xsec_per_mm(mat, t_nodes, tcut, positron=pos)
         sig_b[ip, sb] = ebrem.xsec_per_mm(mat, t_nodes[sb], kcut, positron=pos)
-        sig_b[ip, ~sb] = tsai_xsec_per_mm(t_nodes[~sb], kcut)
-        # brem photon energy: CDF from sigma(> k) on k = kcut (T/kcut)^x. Seltzer-Berger: sigma(> k) on a global
-        # log k grid (one vectorised call per k), interpolated in ln k per T node.
+        if not sb.all():
+            sig_b[ip, ~sb] = tsai_xsec_per_mm(t_nodes[~sb], kcut, els)
+        # brem photon energy: CDF from sigma(> k) on k = kcut (T/kcut)^x. ebrem: sigma(> k) on a global log k grid
+        # (one vectorised call per k), interpolated in ln k per T node.
         tsb = t_nodes[sb & (t_nodes > kcut * 1.001)]
-        kg = np.geomspace(kcut, T_SB_MAX, 241)
+        kg = np.geomspace(kcut, T_SB_MAX, 241)  # up to 1 GeV as before; above, the same ln k step up to t_max
+        if k_top > T_SB_MAX:
+            dl = np.log(T_SB_MAX / kcut) / 240
+            kg = np.append(kg, T_SB_MAX * np.exp(dl * np.arange(1, int(np.ceil(np.log(k_top / T_SB_MAX) / dl)) + 1)))
         sig_kg = np.array([ebrem.xsec_per_mm(mat, tsb, kk, positron=pos) for kk in kg])  # (NKg, NTsb)
         for i, t in enumerate(t_nodes):
             if t <= kcut * 1.001:
                 brem_q[ip, i] = c_nodes
                 continue
             ks = kcut * (t / kcut) ** x
-            if t <= T_SB_MAX:
+            if sb[i]:
                 j = int(np.searchsorted(tsb, t))
                 col = sig_kg[:, j]
                 ok = kg < t
                 above = np.interp(np.log(ks), np.log(np.append(kg[ok], t)), np.append(col[ok], 0.0))
             else:
-                above = np.array([tsai_xsec_per_mm([t], kk)[0] for kk in ks[:-1]] + [0.0])
+                above = np.array([tsai_xsec_per_mm([t], kk, els)[0] for kk in ks[:-1]] + [0.0])
             cdf = 1.0 - above / max(above[0], 1e-300)
             cdf = np.maximum.accumulate(cdf + 1e-12 * np.arange(nx))
             brem_q[ip, i] = np.interp(c_nodes, cdf / cdf[-1], x)
@@ -411,19 +539,28 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     lam1 = np.stack([1.0 / np.maximum(emsc.transport_xsec(mat, t_nodes, 2.0, tcut, positron=pos), 1e-300)
                      for pos in (False, True)])
     # mixed multiple scattering (v0.0.7): screened-Rutherford pieces of hepsimkernels.emsc per species and energy
-    # (one element: argon), so the device can split soft and hard collisions at any boundary u_c
+    # (one element, or a compound's one-element stand-in), so the device can split soft and hard collisions at any u_c
     msc_k, msc_s, msc_ue, msc_env = (np.zeros((2, nt)) for _ in range(4))
     for ip, pos in enumerate((False, True)):
         z_, a_, s_, k_, ue_ = emsc._parts(mat, t_nodes, tcut, pos)
-        msc_k[ip], msc_s[ip], msc_ue[ip] = k_[0], s_[0], ue_
-        msc_env[ip] = emsc.mott_envelope(z_, t_nodes, pos)[0]
-    msc_ffa = float(emsc.FORM_FACTOR * float(emsc.elements(mat)[2][0]) ** 0.54)
+        msc_k[ip], msc_s[ip], z_ip, msc_env[ip] = _msc_stand_in(mat, z_, s_, k_, t_nodes, pos)
+        if ip == 0:
+            # the electrons' stand-in Z sets msc_z and the Mott coefficients for both species (one element: the same
+            # Z; a compound's positron envelope keeps its own round(Z))
+            msc_z = z_ip
+        msc_ue[ip] = ue_
+    ez, en, ea = emsc.elements(mat)
+    if len(ez) == 1:
+        msc_ffa = float(emsc.FORM_FACTOR * float(ea[0]) ** 0.54)
+    else:
+        wn = np.asarray(en) * np.asarray(ez, float) ** 2
+        msc_ffa = float(emsc.FORM_FACTOR * (wn * np.asarray(ea, float) ** 0.54).sum() / wn.sum())
     # positron annihilation in flight (v0.0.8): Heitler per atomic electron (G4eeToTwoGammaModel, as option 0)
     from hepsimkernels import eannihil
 
     sig_a = np.zeros((2, nt))
-    sig_a[1] = N_E_MM3 * eannihil.xsec_per_electron(t_nodes)
-    mott_coef = np.asarray(emsc.mott_coefficients()[Z_AR], float)
+    sig_a[1] = n_e * eannihil.xsec_per_electron(t_nodes)
+    mott_coef = np.asarray(emsc.mott_coefficients()[int(round(msc_z))], float)
     w_lnq, w_lna = wentzel_table()
     # restricted CSDA range: R(T) = integral of dT / dedx from 0 (a 1/dedx extrapolation below t_min)
     rng = np.zeros((2, nt))
@@ -437,17 +574,23 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     if photon_xs == "gammasec":
         from hepsimkernels import gammasec
 
-        sig_c = gammasec.compton_rate_per_mm(lar_material(), k_nodes)
-        sig_p = gammasec.conv_rate_per_mm(lar_material(), k_nodes)
+        sig_c = gammasec.compton_rate_per_mm(mat, k_nodes)
+        sig_p = gammasec.conv_rate_per_mm(mat, k_nodes)
     elif photon_xs == "legacy":
+        if mat is not lar_material():
+            raise ValueError("photon_xs 'legacy' is liquid argon's only")
         sig_c = N_E_MM3 * klein_nishina_xsec_per_electron(k_nodes)
         sig_p = pair_xsec_table_per_mm(k_nodes)
     else:
         raise ValueError(f"photon_xs: 'gammasec' or 'legacy', got {photon_xs!r}")
-    sig_ph = N_ATOM_MM3 * 1e-22 * photoelectric_xsec_per_atom_barn(k_nodes)  # barn = 1e-22 mm^2
+    def pe_barn(z):
+        return photoelectric_xsec_per_atom_barn(k_nodes) if z == Z_AR else np.asarray(photoelectric(z, k_nodes), float)
+
+    sig_ph = _sum([n * 1e-22 * pe_barn(z) for z, n in els])  # barn = 1e-22 mm^2
     from dunefastsim.transport import photonuclear_ar
 
-    sig_pn = N_ATOM_MM3 * 1e-25 * photonuclear_ar.xsec_mb(k_nodes)  # mb = 1e-25 mm^2
+    sig_pn = _sum([n * 1e-25 * photonuclear_ar.xsec_mb(k_nodes) if z == Z_AR else np.zeros(nk)
+                   for z, n in els])  # mb = 1e-25 mm^2
     compton_q = np.zeros((nk, nc))
     pair_q = np.zeros((nk, nc))
     for i, k in enumerate(k_nodes):
@@ -457,10 +600,15 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         if k > 2 * ME * 1.0001:
             e0 = ME / k
             ep = np.linspace(e0, 1 - e0, 1025)
-            pair_q[i] = _inverse_cdf(ep, pair_deps_per_atom(ep, k), c_nodes)
+            pdf = (pair_deps_per_atom(ep, k, els[0][0]) if len(els) == 1
+                   else _sum([n * pair_deps_per_atom(ep, k, z) for z, n in els]))
+            pair_q[i] = _inverse_cdf(ep, pdf, c_nodes)
         else:
             pair_q[i] = 0.5
-    x0_mm = radiation_length_g_cm2() / RHO_LAR * 10.0
+    x0_mm = radiation_length_mm(mat)
+    if not mat.name.startswith(ndmaterials.PREFIX):
+        mats.register(mat)  # only once the tables are built, so a failed build leaves nothing registered
     return HostTables(lnt0, dlnt, t_nodes, dedx, rng, sig_b, sig_d, sig_a, brem_q, delta_q, lam1, msc_k, msc_s, msc_ue,
                       msc_env, mott_coef, msc_ffa, w_lnq, w_lna, lnk0, dlnk,
-                      k_nodes, sig_c, sig_p, sig_ph, sig_pn, compton_q, pair_q, float(tcut), float(kcut), float(x0_mm))
+                      k_nodes, sig_c, sig_p, sig_ph, sig_pn, compton_q, pair_q, float(tcut), float(kcut), float(x0_mm),
+                      mat.name, float(msc_z))
