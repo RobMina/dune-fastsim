@@ -83,8 +83,9 @@ def test_masked_gammasec_routes_every_lane(dtype):
         f1 = -1.0 - np.arange(n)                                   # a distinct fill per lane (exact in float32)
         f3 = np.stack([f1, f1 - 0.5, f1 - 0.25], 1)
         fill = tuple(jnp.asarray(f1 - 0.125 * j if j in (0, 2, 4, 5) else f3 - 0.125 * j, dtype) for j in range(8))
-        full = [np.asarray(x, np.float64) for x in cs._gammasec(tb, keys, T, d, gamma)]
-        msk = cs._gammasec(tb, keys, T, d, gamma, is_comp, is_pair, fill, _SLOTS)
+        # under jit, as in the cascade: the masks are traced, so apply_masked takes its while_loop path
+        full = [np.asarray(x, np.float64) for x in jax.jit(cs._gammasec)(tb, keys, T, d, gamma)]
+        msk = jax.jit(cs._gammasec, static_argnums=8)(tb, keys, T, d, gamma, is_comp, is_pair, fill, _SLOTS)
         fill_np = [np.asarray(x) for x in fill]
         msk_raw = [np.asarray(x) for x in msk]
     msk = [x.astype(np.float64) for x in msk_raw]

@@ -64,8 +64,9 @@ def test_brem_above_1gev_is_ebrem_rel(host):
         assert np.allclose(host.sig_brem[ip, hi], ebrem.xsec_per_mm(mat, t[hi], 0.1, positron=pos), rtol=1e-12)
     # no step at 1 GeV: the node-to-node change across it is like its neighbours'
     j = int(np.searchsorted(t, em.T_SB_MAX))
-    steps = np.diff(np.log(host.sig_brem[0, j - 3:j + 4]))
-    assert np.ptp(steps) < 0.01, steps
+    for ip in (0, 1):                                           # electrons and positrons
+        steps = np.diff(np.log(host.sig_brem[ip, j - 3:j + 4]))
+        assert np.ptp(steps) < 0.01, (ip, steps)
     assert np.all(np.isfinite(host.brem_q[:, hi]))
 
 

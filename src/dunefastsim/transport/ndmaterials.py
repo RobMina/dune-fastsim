@@ -13,9 +13,11 @@ Two GDML elements are single isotopes, not natural elements: boron is boron-11 (
 (A = 63.93). They are registered with hepsimkernels under the GDML element names (as hepsimkernels.gdml.gdml_materials
 names them), so atom densities use the GDML's A. Elements within 1 % of the natural A use hepsimkernels' symbols.
 
-``CUTS_KEV`` are Geant4's production thresholds for a 0.5 mm range cut (the reference's setting) per material
-(G4RToEConvForElectron / Positron / Gamma, Geant4 11.4.0). For the GDML's LAr they are 220.884 / 215.250 keV, the
-thresholds the reference prints (220.878 / 215.258 keV); G4_lAr (1.396 g/cm3) gives 220.485 / 214.863 keV.
+``CUTS_KEV`` are Geant4's e- and e+ production thresholds for a 0.5 mm range cut (the reference's setting) per material
+(G4RToEConvForElectron / Positron, Geant4 11.4.0). Gamma thresholds are not tabulated: a gamma column derived with them
+disagreed with the reference's own print for LAr (4.41638 keV, emphysics.KCUT_REFERENCE) and was removed. For the
+GDML's LAr they are 220.884 / 215.250 keV, the thresholds the reference prints (220.878 / 215.258 keV); G4_lAr
+(1.396 g/cm3) gives 220.485 / 214.863 keV.
 
 Module contents (volumes and thicknesses per GDML level) are in ``MODULE``: what each 1 m x 1 m column holds between
 its walls, from the bucket down to the active volume, for the navigator wiring (B4).
@@ -47,14 +49,14 @@ G4_CONSTANTS = {
 
 # Geant4 production thresholds for a 0.5 mm range cut [keV]: (e-, e+, gamma)
 CUTS_KEV = {
-    "LAr": (220.8835, 215.24989, 63.026116),
-    "G10": (297.42692, 289.31764, 64.223093),
-    "FR4": (297.42692, 289.31764, 64.223093),
-    "PVT": (226.01613, 221.11802, 31.528478),
-    "EJ280WLS": (226.01613, 221.11802, 31.528478),
-    "PSA": (242.80882, 237.25136, 36.696248),
-    "Silicon": (336.10203, 325.89807, 69.370261),
-    "SSteel304": (733.3318, 699.679, 143.44861),
+    "LAr": (220.8835, 215.24989),
+    "G10": (297.42692, 289.31764),
+    "FR4": (297.42692, 289.31764),
+    "PVT": (226.01613, 221.11802),
+    "EJ280WLS": (226.01613, 221.11802),
+    "PSA": (242.80882, 237.25136),
+    "Silicon": (336.10203, 325.89807),
+    "SSteel304": (733.3318, 699.679),
 }
 
 PREFIX = "DUNE_ND:"  # hepsimkernels registry names (the kernels cache per name; Mu2e registers its own "G10")
@@ -120,5 +122,5 @@ def get(name: str):
 
 
 def cuts_mev(name: str):
-    """(e-, e+, gamma) production thresholds [MeV] of a 0.5 mm range cut in GDML material ``name``."""
+    """(e-, e+) production thresholds [MeV] of a 0.5 mm range cut in GDML material ``name``."""
     return tuple(c * 1e-3 for c in CUTS_KEV[name])

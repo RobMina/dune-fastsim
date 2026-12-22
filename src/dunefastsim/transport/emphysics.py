@@ -474,8 +474,8 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         if ndmaterials.get(mat.name[len(ndmaterials.PREFIX):]) != mat:  # (the argument `material` shadows material())
             raise ValueError(f"material {mat.name!r}: an {ndmaterials.PREFIX} name with constants other than "
                              "ndmaterials' (give the variant its own name)")
-    else:
-        mats.register(mat)
+    elif mat.name in mats.BY_NAME and mats.BY_NAME[mat.name] != mat:
+        raise ValueError(f"material {mat.name!r} is registered with other constants (give the variant its own name)")
     t_nodes = np.geomspace(t_min, t_max, nt)
     lnt0, dlnt = np.log(t_min), np.log(t_max / t_min) / (nt - 1)
     # the nodes ebrem computes: all of them (above 1 GeV it hands the tracks to ebrem_rel), or, with brem_high
@@ -543,7 +543,11 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     msc_k, msc_s, msc_ue, msc_env = (np.zeros((2, nt)) for _ in range(4))
     for ip, pos in enumerate((False, True)):
         z_, a_, s_, k_, ue_ = emsc._parts(mat, t_nodes, tcut, pos)
-        msc_k[ip], msc_s[ip], msc_z, msc_env[ip] = _msc_stand_in(mat, z_, s_, k_, t_nodes, pos)
+        msc_k[ip], msc_s[ip], z_ip, msc_env[ip] = _msc_stand_in(mat, z_, s_, k_, t_nodes, pos)
+        if ip == 0:
+            # the electrons' stand-in Z sets msc_z and the Mott coefficients for both species (one element: the same
+            # Z; a compound's positron envelope keeps its own round(Z))
+            msc_z = z_ip
         msc_ue[ip] = ue_
     ez, en, ea = emsc.elements(mat)
     if len(ez) == 1:
@@ -602,6 +606,8 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
         else:
             pair_q[i] = 0.5
     x0_mm = radiation_length_mm(mat)
+    if not mat.name.startswith(ndmaterials.PREFIX):
+        mats.register(mat)  # only once the tables are built, so a failed build leaves nothing registered
     return HostTables(lnt0, dlnt, t_nodes, dedx, rng, sig_b, sig_d, sig_a, brem_q, delta_q, lam1, msc_k, msc_s, msc_ue,
                       msc_env, mott_coef, msc_ffa, w_lnq, w_lna, lnk0, dlnk,
                       k_nodes, sig_c, sig_p, sig_ph, sig_pn, compton_q, pair_q, float(tcut), float(kcut), float(x0_mm),

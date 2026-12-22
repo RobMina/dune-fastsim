@@ -38,6 +38,9 @@ Public material only: no collaboration-internal geometry, configuration or resul
 
 ### Option A against Geant4
 
+(These numbers are v0.0.19's, at 1.396 g/cm3. v0.0.20 moved option A to the GDML's 1.400 g/cm3 and did not re-run
+them or refit its two constants.)
+
 Same 2000 dark-matter-scattered electrons (34 MeV to 22 GeV) in ND-LAr, same drift volumes, Geant4 (edep-sim) vs
 option A: deposited fraction 0.740 vs 0.745 overall and within 0.02 in every energy bin; energy-weighted mean depth
 within 0.26 X0 in every bin. Remaining: below 300 MeV the radial profile is too peaked on the axis (no multiple
@@ -416,6 +419,14 @@ statistically, not shower by shower.
 `transport.compare` reports depths in units of X0 = 19.55 g/cm2 and radii in R_M = 12.62 g/cm2 at 1.400 g/cm3
 (139.64 mm, 90.14 mm; earlier reports used 140.0 and 90.43 mm), and adds a per-event block (`per_event`) and
 `--skip-events`.
+
+Against the ND-hall Geant4 reference 2 (2000 events, float32), option B's deposited fraction is consistent with
+Geant4's (-0.39 +- 0.38 %). Its energy-weighted mean depth is 1.52 +- 0.66 % short (-2.3 sigma), which fails the
+consistency criterion declared before the run (|D| <= 2.24 sigma) and passes the +-3 % band. A Geant4 reference in
+infinite liquid argon with the same primaries splits that deficit:
+- physics, option B against Geant4 in the same infinite argon: -0.70 +- 0.70 %;
+- geometry, the hall's passive structure, which option B does not model yet: -0.83 +- 0.72 %.
+Neither part is significant on its own. The reference's photon cuts and the photon attenuation were ruled out as causes.
 
 ### Known issue: two ND-LAr layouts
 

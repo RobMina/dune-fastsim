@@ -92,7 +92,7 @@ def test_g10_is_epoxy_and_glass():
 
 def test_cuts_lar_match_reference_print():
     """The reference prints e- 220.878 keV, e+ 215.258 keV in LAr: the GDML LAr's (1.400 g/cm3), not G4_lAr's."""
-    e, p, _ = nm.CUTS_KEV["LAr"]
+    e, p = nm.CUTS_KEV["LAr"]
     assert abs(e - 220.878) < 0.01 and abs(p - 215.258) < 0.01
 
 

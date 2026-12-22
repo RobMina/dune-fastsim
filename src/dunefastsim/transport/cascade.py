@@ -179,10 +179,10 @@ class Config(NamedTuple):
     tsai_angles: bool = True  # brem / pair angles (B1); False: collinear (B0)
     photon_model: str = "gammasec"  # Compton and conversion final states: hepsimkernels.gammasec_jax (Geant4 option 0,
     # v0.0.19) or "tables" (option B's own inverse-CDF tables and Tsai angles, up to v0.0.18)
+    fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
     gam_slots: int = 1024  # gammasec on the Compton / conversion lanes only, this many at a time (v0.0.20); 0: every
     # lane, both samplers (v0.0.19's form, statistically the same showers, about 6.5x slower per shower on CPU at n_cap
     # 16384: 2.12 against 0.33 s in float32, 2.80 against 0.43 s in float64, 100 reference events)
-    fill: float = 0.25  # B2: new primaries enter only while fewer than fill * n_cap particles are alive
 
 
 class Deposits(NamedTuple):
