@@ -3,7 +3,7 @@
 A deposit, Geant4's step record or option B's, is a midpoint (detector frame, mm), a unit direction, a length ``dx``
 (mm), a time (ns) and an energy (MeV). lumen wants a step's two ends in its world frame (m), the GDML's: lumen-tpc
 converts ND-LAr from the TDR GDML v1.0.3, whose 70 ``volTPCActive`` boxes sit exactly where DUNE's v2026.03.06 hall
-GDML puts them (checked: centres and half-sizes equal to 0.0 mm), and lumen's 1400 ArCLight tiles are
+GDML puts them (checked: centres and half-sizes agree to 0.0 mm), and lumen's 1400 ArCLight tiles are
 centred on the same point. So the detector frame of :mod:`dunefastsim.geometry.ndlar` maps to lumen's world by the
 same offset, ``ND_HALL_V2026_03_06_OFFSET_M``, and a step is the chord ``mid -+ dir dx / 2``.
 
