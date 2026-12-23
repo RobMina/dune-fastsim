@@ -7,12 +7,15 @@ column's own frame, and repeats it with ``hepsimkernels.lattice.BoxLattice``: a 
 not 35. On the device the column is a ``csg_jax.DeviceNestedNavigator``; ``Geometry`` gives the cascade the volume a
 step is in, its material index and the distance to the next boundary.
 
-What is left out (``EXCLUDE``, recorded in the README): the 4000 pixel ASICs of a column (silicon, 1.422 x 16 x 16 mm,
-18 % of the anode area: about 0.3 % X0 averaged over the anode) and the 480 SiPM silicon pieces of its light
-detectors. The navigator tests every volume of the column for every lane, so these 4480 small volumes would cost 8.6
-times the rest; left out, their space is the argon of their mother volume. Everything outside the columns (the
-gratings above them, the cryostat, the hall) is outside the geometry: a particle that leaves the columns is gone
-(``Deposits.escaped_mev``).
+Every volume of the column is kept, the 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays
+(``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPMs in each mask) are box lattices
+in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one element of each array, not for
+all of them, with the same volumes and labels as the column read flat. Steps in an array's lattice box also stop at
+its cell faces. Everything outside the columns (the gratings above them, the cryostat, the hall) is outside the
+geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
+
+The GDML gives lengths in cm, placements by reference and materials without MEE: the cell is rewritten in mm with
+inline placements (``hepsimkernels.gdml.in_mm``), and hepsimkernels.csg gives the materials Geant4's I.
 
 Frame: dunefastsim.geometry.ndlar's detector frame (the centre of the union of the volTPCActive boxes is the
 origin), in mm, the frame of the JAXTPC configs and of ``transport.compare``.
@@ -32,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 COLUMN = "volArgonColumn"
-EXCLUDE = ("volTPCAsic", "volSiPM", "volSiPM_Sens")
+ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM")  # regular arrays of identical daughters, as lattices
 WORLD = "dunefastsim_cell"
 SMAX_MM = 10000.0  # longest distance asked of the navigator (a step never leaves its cell, at most ~3.5 m across)
 BARN_MM2 = 1e-22
@@ -43,10 +46,12 @@ def _base(name: str) -> str:
     return re.sub(r"0x[0-9a-fA-F]+$", "", name)
 
 
-def cell_gdml(gdml_path, out_path, column: str = COLUMN, exclude=EXCLUDE) -> Path:
-    """Write a GDML whose world is one ``column`` (with its daughters, less the volumes named in ``exclude``) at the
-    origin, in a void world box of the column's size: the cell of the lattice, for csg.NestedNavigator.from_gdml(path,
-    (WORLD,)). Keeps the defines and materials, and the solids the kept volumes use (with the solids those refer to)."""
+def cell_gdml(gdml_path, out_path, column: str = COLUMN) -> Path:
+    """Write a GDML whose world is one ``column`` (with all its daughters) at the origin, in a void world box of the
+    column's size: the cell of the lattice, for csg.NestedNavigator.from_gdml(path, (WORLD,)). Keeps the materials and
+    the solids the volumes use (with the solids those refer to), in mm with every placement inline (gdml.in_mm)."""
+    from hepsimkernels import gdml as hg
+
     root = ET.parse(gdml_path).getroot()
     structure = root.find("structure")
     vols = {v.get("name"): v for v in structure.findall("volume")}
@@ -56,16 +61,13 @@ def cell_gdml(gdml_path, out_path, column: str = COLUMN, exclude=EXCLUDE) -> Pat
     if len(by_base.get(column, [])) != 1:
         raise ValueError(f"{gdml_path}: {column} names {len(by_base.get(column, []))} volumes, not one")
     top = by_base[column][0]
-    drop = set(exclude)
     keep = []
 
     def walk(name):
         if name in keep:
             return
         for p in vols[name].findall("physvol"):
-            ref = p.find("volumeref").get("ref")
-            if _base(ref) not in drop:
-                walk(ref)
+            walk(p.find("volumeref").get("ref"))
         keep.append(name)  # daughters before their mother, as GDML wants
 
     walk(top)
@@ -97,11 +99,7 @@ def cell_gdml(gdml_path, out_path, column: str = COLUMN, exclude=EXCLUDE) -> Pat
     wbox.set("name", WORLD + "_box")
     st = ET.SubElement(out, "structure")
     for n in keep:
-        v = vols[n]
-        for p in list(v.findall("physvol")):
-            if _base(p.find("volumeref").get("ref")) in drop:
-                v.remove(p)
-        st.append(v)
+        st.append(vols[n])
     w = ET.SubElement(st, "volume", {"name": WORLD})
     ET.SubElement(w, "materialref", {"ref": void})
     ET.SubElement(w, "solidref", {"ref": WORLD + "_box"})
@@ -110,7 +108,7 @@ def cell_gdml(gdml_path, out_path, column: str = COLUMN, exclude=EXCLUDE) -> Pat
     ET.SubElement(ET.SubElement(out, "setup", {"name": "Default", "version": "1.0"}), "world", {"ref": WORLD})
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    ET.ElementTree(out).write(out_path)
+    ET.ElementTree(hg.in_mm(out)).write(out_path)
     return out_path
 
 
@@ -168,6 +166,7 @@ class Geometry:
     material_names: tuple  # ndmaterials names, in the navigator's material order: the tables' order
     labels: tuple
     smax: float = SMAX_MM
+    arrays: tuple = ()  # the ARRAYS names the column has, built as lattices
 
     @property
     def n_labels(self) -> int:
@@ -195,27 +194,28 @@ def _nested(cell_path):
     return csg.NestedNavigator.from_gdml(str(cell_path), (WORLD,))
 
 
-def build(gdml_path, device: bool = True, exclude=EXCLUDE, cache_dir=None, offset_mm=None) -> Geometry:
+def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_mm=None) -> Geometry:
     """The columns of ``gdml_path`` as a Geometry: on the device (jax.numpy, traceable) or, device=False, on the host
-    (NumPy, for checks). The cell GDML is written to ``cache_dir`` (default: a new temporary directory),
-    named by the input's name and size and the excluded volumes."""
+    (NumPy, for checks). The cell GDML is written to ``cache_dir`` (default: a new temporary directory), named by the
+    input's name and size."""
     gdml_path = Path(gdml_path)
-    tag = hashlib.sha256(f"{gdml_path.name}|{gdml_path.stat().st_size}|{','.join(sorted(exclude))}".encode())
+    tag = hashlib.sha256(f"{gdml_path.name}|{gdml_path.stat().st_size}|mm-inline".encode())
     if cache_dir is None:
         import tempfile
 
         cache_dir = tempfile.mkdtemp(prefix="dunefastsim-cell-")
     cell = Path(cache_dir) / f"cell_{tag.hexdigest()[:16]}.gdml"
     if not cell.exists():
-        cell_gdml(gdml_path, cell, exclude=exclude)
+        cell_gdml(gdml_path, cell)
     origin, pitch, shape = column_lattice(gdml_path, offset_mm=offset_mm)
-    return from_cell(cell, origin, pitch, shape, device)
+    return from_cell(cell, origin, pitch, shape, device, arrays)
 
 
-def from_cell(cell_path, origin, pitch, shape, device: bool = True) -> Geometry:
+def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAYS) -> Geometry:
     """A Geometry from a cell GDML (``cell_gdml``'s output, world WORLD) repeated on a lattice: cell (i, j, k)
-    centred at origin + (i, j, k) * pitch (mm, detector frame), shape cells per axis."""
-    from hepsimkernels.lattice import BoxLattice
+    centred at origin + (i, j, k) * pitch (mm, detector frame), shape cells per axis. The names in ``arrays`` that the
+    column has are built as lattices in their mothers (hepsimkernels.lattice.nested_arrays; its rules, or ValueError)."""
+    from hepsimkernels.lattice import BoxLattice, nested_arrays
 
     from dunefastsim.transport import ndmaterials as nm
 
@@ -224,14 +224,14 @@ def from_cell(cell_path, origin, pitch, shape, device: bool = True) -> Geometry:
     unknown = [n for n in names if n not in nm.CUTS_KEV]
     if unknown:
         raise ValueError(f"column materials {unknown} are not in ndmaterials: add them (constants and cuts) first")
+    have = tuple(a for a in arrays if any(v[5] == a for v in nav.volumes))
     if device:
         import jax.numpy as jnp
-        from hepsimkernels import csg_jax
 
-        lat = BoxLattice(csg_jax.DeviceNestedNavigator(nav), origin, pitch, shape, xp=jnp)
+        lat = BoxLattice(nested_arrays(nav, have, xp=jnp), origin, pitch, shape, xp=jnp)
     else:
-        lat = BoxLattice(nav, origin, pitch, shape)
-    return Geometry(lat, names, tuple(nav.labels))
+        lat = BoxLattice(nested_arrays(nav, have), origin, pitch, shape)
+    return Geometry(lat, names, tuple(nav.labels), arrays=have)
 
 
 def tables(geometry: Geometry, photoelectric=None, **build_kw):

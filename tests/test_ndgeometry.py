@@ -23,14 +23,14 @@ ELEMENTS = {"H": (1, 1.00794), "C": (6, 12.0107), "O": (8, 15.9994), "Si": (14, 
 MATERIALS = {"G4_Galactic": (1e-25, {"H": 1.0}), "LAr": (1.4, {"Ar": 1.0}), "G10": (1.7, {"Si": 0.28, "O": 0.4,
              "C": 0.28, "H": 0.04}), "FR4": (1.85, {"Si": 0.28, "O": 0.4, "C": 0.28, "H": 0.04}),
              "Silicon": (2.33, {"Si": 1.0})}
-# one column (mm, its own frame): liquid argon holding a G10 wall, an FR4 board and one tiny silicon chip named as
-# DUNE's pixel ASICs (left out by ndgeometry.EXCLUDE)
+# one column (mm, its own frame): liquid argon holding a G10 wall, an FR4 board, and a 2 x 2 grid of silicon chips
+# named as DUNE's pixel ASICs on the board's -x face (an array: ndgeometry.ARRAYS)
+ASIC_YZ = [(y, z) for y in (-50.0, 50.0) for z in (-50.0, 50.0)]
 COLUMN = [
     ("volArgonColumn", "LAr", (500, 500, 500), (0, 0, 0), None),
     ("Wall", "G10", (5, 500, 500), (-400, 0, 0), "volArgonColumn"),
     ("Board", "FR4", (2, 200, 200), (300, 0, 0), "volArgonColumn"),
-    ("volTPCAsic", "Silicon", (1, 10, 10), (295, 0, 0), "volArgonColumn"),
-]
+] + [("volTPCAsic", "Silicon", (1, 10, 10), (297, y, z), "volArgonColumn") for y, z in ASIC_YZ]
 ORIGIN, PITCH, SHAPE = np.array([-500.0, 0.0, 0.0]), np.array([1000.0, 1000.0, 1000.0]), (2, 1, 1)
 DTYPES = [jnp.float64, jnp.float32]
 
@@ -50,17 +50,18 @@ def _gdml(path):
     ET.SubElement(solids, "box", name="world", lunit="mm", x="1e5", y="1e5", z="1e5")
     vols = {}
     for name, mat, half, pos, mother in COLUMN:
-        ET.SubElement(solids, "box", name="s_" + name, lunit="mm", x=str(2 * half[0]), y=str(2 * half[1]),
-                      z=str(2 * half[2]))
-        v = ET.Element("volume", name=name + "0x3")
-        ET.SubElement(v, "materialref", ref=mat + "0x2")
-        ET.SubElement(v, "solidref", ref="s_" + name)
-        vols[name] = v
+        if name not in vols:  # one logical volume per name, placed once per entry
+            ET.SubElement(solids, "box", name="s_" + name, lunit="mm", x=str(2 * half[0]), y=str(2 * half[1]),
+                          z=str(2 * half[2]))
+            v = ET.Element("volume", name=name + "0x3")
+            ET.SubElement(v, "materialref", ref=mat + "0x2")
+            ET.SubElement(v, "solidref", ref="s_" + name)
+            vols[name] = v
         if mother is not None:
             p = ET.SubElement(vols[mother], "physvol")
             ET.SubElement(p, "volumeref", ref=name + "0x3")
             ET.SubElement(p, "position", unit="mm", **dict(zip("xyz", map(str, pos))))
-    for name, *_ in reversed(COLUMN):
+    for name in reversed(list(vols)):
         structure.append(vols[name])
     world = ET.SubElement(structure, "volume", name="World0x3")
     ET.SubElement(world, "materialref", ref="G4_Galactic0x2")
@@ -100,24 +101,33 @@ def host_tables(host):
     return ng.tables(host, photoelectric=toy_photoelectric, **SMALL)
 
 
-def test_cell_leaves_out_the_excluded_volumes_and_keeps_the_rest(host):
-    """The cell has the column, the wall and the board, not the chip; its materials are ndmaterials names."""
-    vols = {s.split("|")[0] for s in host.labels}
-    assert {"volArgonColumn", "Wall", "Board"} <= vols and "volTPCAsic" not in vols
-    assert set(host.material_names) == {"LAr", "G10", "FR4"}
-    # where the chip was is the column's argon
-    cell_, lab = host.lattice.locate(np.array([[-500.0 + 295.0, 0.0, 0.0], [500.0 - 400.0, 0.0, 0.0]]))
-    names = [host.labels[i] for i in lab]
-    assert names[0].startswith("volArgonColumn|") and names[1].startswith("Wall|")
-    assert list(cell_) == [0, 1]
-    assert host.material_names[host.material(lab)[1]] == "G10"
+@pytest.mark.parametrize("which", ["host", "device"])
+def test_cell_keeps_every_volume_and_the_chips_are_an_array(cell, host, device, which):
+    """The cell has the column, the wall, the board and the four chips, each its own volume (the chips as an array);
+    its materials are ndmaterials names. Each chip's centre is that chip, between them is the column's argon, as in
+    the column read flat."""
+    geo = host if which == "host" else device
+    names = [s.split("|")[0] for s in geo.labels]
+    assert {"volArgonColumn", "Wall", "Board"} <= set(names) and names.count("volTPCAsic") == 4
+    assert set(geo.material_names) == {"LAr", "G10", "FR4", "Silicon"} and geo.arrays == ("volTPCAsic",)
+    local = np.r_[[[297.0, y, z] for y, z in ASIC_YZ], [[297.0, 0.0, 0.0], [-400.0, 0.0, 0.0]]]
+    cell_, lab = (np.asarray(a) for a in geo.lattice.locate(local + [500.0, 0.0, 0.0]))    # the second column
+    assert list(cell_) == [1] * 6 and len(set(lab[:4])) == 4
+    assert [names[i] for i in lab] == ["volTPCAsic"] * 4 + ["volArgonColumn", "Wall"]
+    assert [geo.material_names[m] for m in np.asarray(geo.material(lab))] == ["Silicon"] * 4 + ["LAr", "G10"]
+    np.testing.assert_array_equal(lab, ng._nested(cell).locate(local))
 
 
-def test_next_boundary_stops_at_the_board(host):
-    """From the first column's centre along +x the argon ends at the board's face, 298 mm away."""
-    cell_, lab, dist = host.next_boundary(np.array([[-500.0, 0.0, 0.0]]), np.array([[1.0, 0.0, 0.0]]))
-    assert host.labels[lab[0]].startswith("volArgonColumn|") and cell_[0] == 0
-    np.testing.assert_allclose(dist[0], 298.0, rtol=1e-12)
+def test_next_boundary_stops_at_the_board_and_at_a_chip(host):
+    """From the first column's centre along +x the argon ends at the board's face 298 mm away (beside the chips) or
+    at a chip's face 296 mm away; the step from there enters the chip."""
+    x = np.array([[-500.0, 150.0, 0.0], [-500.0, 50.0, -50.0]])
+    u = np.array([[1.0, 0.0, 0.0]] * 2)
+    cell_, lab, dist = host.next_boundary(x, u)
+    assert all(host.labels[i].startswith("volArgonColumn|") for i in lab) and list(cell_) == [0, 0]
+    np.testing.assert_allclose(dist, [298.0, 296.0], rtol=1e-12)
+    _, lab, _ = host.next_boundary(x + u * dist[:, None], u)
+    assert host.labels[lab[0]].startswith("Board|") and host.labels[lab[1]].startswith("volTPCAsic|")
 
 
 def test_one_material_list_is_the_one_material_tables():
