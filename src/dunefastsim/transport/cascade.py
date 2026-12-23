@@ -90,7 +90,19 @@ class Tables(NamedTuple):
     msc_z: jax.Array = 18.0  # nuclear charge of the mixed scattering's element (HostTables.msc_z)
 
 
-def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
+SHARED_FIELDS = ("lnt0", "dlnt", "t_nodes", "wentzel_lnq", "wentzel_lna", "lnk0", "dlnk")  # one grid for all materials
+
+
+def device_tables(h, dtype=jnp.float64) -> Tables:
+    """Device tables of one material (HostTables), or of several (a list or tuple of HostTables, in the order a
+    geometry's material indices use): then every per-material field gets a leading material axis, the energy grids
+    and the Wentzel table stay shared (they must be equal: same nt, nk, t_min, t_max, k_min), the fluctuation constants
+    are stacked per field and the GamTable holds every material. A list of one material gives the one-material tables,
+    so option B without a geometry runs the same program as before (v0.0.22)."""
+    if isinstance(h, (list, tuple)):
+        if len(h) == 1:
+            return device_tables(h[0], dtype)
+        return _device_tables_multi(list(h), dtype)
     f = lambda a: jnp.asarray(a, dtype)  # noqa: E731
     from hepsimkernels import eloss_jax
 
@@ -106,6 +118,44 @@ def device_tables(h: HostTables, dtype=jnp.float64) -> Tables:
                   _gamtable(dtype, mat), f(h.msc_z))
 
 
+def _device_tables_multi(hs, dtype):
+    from hepsimkernels import eloss_jax, gammasec_jax
+
+    from dunefastsim.transport.emphysics import material
+
+    f = lambda a: jnp.asarray(a, dtype)  # noqa: E731
+    for name in SHARED_FIELDS:
+        ref = np.asarray(getattr(hs[0], name))
+        for h in hs[1:]:
+            a = np.asarray(getattr(h, name))
+            if a.shape != ref.shape or not np.array_equal(a, ref):
+                raise ValueError(f"tables of {hs[0].material!r} and {h.material!r} differ in {name}: build every "
+                                 f"material's tables on the same grids")
+    names = [h.material for h in hs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"a material appears twice in the tables: {names}")
+    mats = [material(n) for n in names]
+    one = [device_tables(h, dtype) for h in hs]
+    fields = {}
+    for name in Tables._fields:
+        if name in SHARED_FIELDS:
+            fields[name] = getattr(one[0], name)
+        elif name == "mc":
+            mcs = [eloss_jax.consts(m) for m in mats]
+            fields[name] = type(mcs[0])(*(f(np.stack([np.asarray(c[i], np.float64) for c in mcs]))
+                                          for i in range(len(mcs[0]))))
+        elif name == "gam":
+            fields[name] = gammasec_jax.table(mats)
+        else:
+            fields[name] = jnp.stack([jnp.asarray(getattr(t, name), dtype) for t in one])
+    return Tables(**fields)
+
+
+def _multi(tb) -> bool:
+    """True for tables of several materials (device_tables of a list): lanes then index them by material."""
+    return jnp.ndim(tb.tcut) == 1
+
+
 def _gamtable(dtype, mat=None):
     """hepsimkernels.gammasec_jax's tables for the material (default liquid argon; its sample_conv reads the element
     data from them).
@@ -117,7 +167,7 @@ def _gamtable(dtype, mat=None):
     return gammasec_jax.table([lar_material() if mat is None else mat])
 
 
-def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, slots=0):
+def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, slots=0, mi=None):
     """Compton and conversion final states from hepsimkernels.gammasec_jax (Geant4 11 option 0: G4KleinNishinaCompton,
     G4PairProductionRelModel with G4ModifiedTsai directions), each lane from its own key (its stream's step key), so
     the keyed showers stay batch-invariant. Returns (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d_pm, d_pp).
@@ -128,7 +178,8 @@ def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, 
     so the last bits can differ and, through a rejection test, a lane's sample: the two forms give statistically
     equivalent showers, not the same showers. slots 0: every lane, both samplers
     (v0.0.19; lanes that are not photons get placeholder energies, their results unused), about 6.5x slower per shower
-    on CPU at n_cap 16384."""
+    on CPU at n_cap 16384. mi (lanes): each lane's material in tables of several materials (the GamTable holds them
+    all; a conversion samples its lane's)."""
     from hepsimkernels import gammasec_jax as GJ
 
     keys = jax.random.wrap_key_data(jnp.stack([(step_key >> jnp.uint64(32)).astype(jnp.uint32),
@@ -148,13 +199,19 @@ def _gammasec(tb, step_key, T, d, gamma, is_comp=None, is_pair=None, fill=None, 
         p = GJ.sample_conv(kp, tb.gam, e_p[None], m0, u[None])
         return p["ke_minus"][0], p["ke_plus"][0], p["dir_minus"][0], p["dir_plus"][0]
 
+    def conv_m(kp, e_p, u, m):
+        p = GJ.sample_conv(kp, tb.gam, e_p[None], m[None], u[None])
+        return p["ke_minus"][0], p["ke_plus"][0], p["dir_minus"][0], p["dir_plus"][0]
+
     kc, kp = jax.vmap(jax.random.split, out_axes=1)(keys)
+    c_args = (kp, ep, d) if mi is None else (kp, ep, d, mi.astype(jnp.int32))
+    c_fn = jax.vmap(conv) if mi is None else jax.vmap(conv_m)
     if slots <= 0:
-        return jax.vmap(compton)(kc, ec, d) + jax.vmap(conv)(kp, ep, d)
+        return jax.vmap(compton)(kc, ec, d) + c_fn(*c_args)
     from hepsimkernels.device.masked import apply_masked
 
     return (apply_masked(jax.vmap(compton), is_comp, (kc, ec, d), slots, fill[:4])
-            + apply_masked(jax.vmap(conv), is_pair, (kp, ep, d), slots, fill[4:]))
+            + apply_masked(c_fn, is_pair, c_args, slots, fill[4:]))
 
 
 class Config(NamedTuple):
@@ -199,42 +256,70 @@ class Deposits(NamedTuple):
     nuclear_mev: jax.Array  # energy absorbed by nuclei and not deposited (photonuclear sink); (B,) like lost_mev
     iters: jax.Array
     peak: jax.Array  # largest number of live particles in one iteration
+    vol: jax.Array  # (M,) volume of each deposit with a geometry: cell * n_labels + label (ndgeometry); 0 without
+    escaped_mev: jax.Array  # energy that left the geometry (its outside, or a volume without material); (B,) like lost
 
 
 # --------------------------------------------------------------------------------------------------- interpolation
-def _lin(tab, x0, dx, x):
-    """Linear interpolation of tab (..., N) on a uniform grid at x (lanes); clamped at the ends."""
+def _lin(tab, x0, dx, x, mi=None):
+    """Linear interpolation of tab (..., N) on a uniform grid at x (lanes); clamped at the ends. mi (lanes): the
+    material of each lane in tables of several materials (tab (M, N)); None: tab of one material."""
     n = tab.shape[-1]
     f = jnp.clip((x - x0) / dx, 0.0, n - 1.000001)
     i = jnp.floor(f).astype(jnp.int32)
     w = f - i
+    if mi is not None:
+        return tab[mi, i] * (1 - w) + tab[mi, i + 1] * w
     return tab[..., i] * (1 - w) + tab[..., i + 1] * w
 
 
-def _lin2(q, x0, dx, x, u):
-    """Bilinear lookup in an inverse-CDF table q (N, NC) at energy coordinate x and CDF value u (lanes)."""
-    n, nc = q.shape
+def _lin2(q, x0, dx, x, u, mi=None, ip=None):
+    """Bilinear lookup in an inverse-CDF table q (N, NC) at energy coordinate x and CDF value u (lanes). With mi
+    (lanes): q (M, N, NC), or (M, 2, N, NC) with ip (lanes, 0 e- / 1 e+)."""
+    n, nc = q.shape[-2:]
     f = jnp.clip((x - x0) / dx, 0.0, n - 1.000001)
     i = jnp.floor(f).astype(jnp.int32)
     w = f - i
     g = jnp.clip(u, 0.0, 1.0) * (nc - 1.000001)
     j = jnp.floor(g).astype(jnp.int32)
     v = g - j
-    a = q[i, j] * (1 - v) + q[i, j + 1] * v
-    b = q[i + 1, j] * (1 - v) + q[i + 1, j + 1] * v
+    if mi is None:
+        at = lambda a, b: q[a, b]  # noqa: E731
+    elif ip is None:
+        at = lambda a, b: q[mi, a, b]  # noqa: E731
+    else:
+        at = lambda a, b: q[mi, ip, a, b]  # noqa: E731
+    a = at(i, j) * (1 - v) + at(i, j + 1) * v
+    b = at(i + 1, j) * (1 - v) + at(i + 1, j + 1) * v
     return a * (1 - w) + b * w
 
 
-def _e_tab(tab_pm, pos, lnt, x0, dx):
-    """Electron/positron table value (tab_pm: (2, N)) per lane."""
+def _e_tab(tab_pm, pos, lnt, x0, dx, mi=None):
+    """Electron/positron table value (tab_pm: (2, N), or (M, 2, N) with mi) per lane."""
+    if mi is not None:
+        n = tab_pm.shape[-1]
+        f = jnp.clip((lnt - x0) / dx, 0.0, n - 1.000001)
+        i = jnp.floor(f).astype(jnp.int32)
+        w = f - i
+        ip = pos.astype(jnp.int32)
+        return tab_pm[mi, ip, i] * (1 - w) + tab_pm[mi, ip, i + 1] * w
     return jnp.where(pos, _lin(tab_pm[1], x0, dx, lnt), _lin(tab_pm[0], x0, dx, lnt))
 
 
-def _range_inverse(tb, pos, r):
+def _range_inverse(tb, pos, r, mi=None):
     """Kinetic energy with residual range r (inverse of the range table, linear in ln T)."""
     def inv(rt):
         return jnp.exp(jnp.interp(jnp.log(jnp.maximum(r, 1e-30)), jnp.log(rt), jnp.log(tb.t_nodes)))
+    if mi is not None:
+        rows = jnp.log(tb.rng[mi, pos.astype(jnp.int32)])  # (lanes, N): each lane's own range table
+        lt = jnp.log(tb.t_nodes)
+        return jnp.exp(jax.vmap(lambda a, b: jnp.interp(a, b, lt))(jnp.log(jnp.maximum(r, 1e-30)), rows))
     return jnp.where(pos, inv(tb.rng[1]), inv(tb.rng[0]))
+
+
+def _pick(a, mi):
+    """A per-material scalar (or row) for each lane: a[mi], or a itself for tables of one material (mi None)."""
+    return a if mi is None else a[mi]
 
 
 # ------------------------------------------------------------------------------------------------------- geometry
@@ -264,7 +349,7 @@ def _msc_uniforms(cfg) -> int:
     return 2 + 5 * cfg.msc_k_hard
 
 
-def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
+def _msc_mixed(tb, cfg, pos, Tm, s, d, um, mi=None):
     """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc scheme).
 
     Collisions with u = 1 - cos(theta) below a boundary u_c are soft: summed into one deflection, u exponential with
@@ -273,15 +358,15 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
     with the Mott factor (e-: G4ScreeningMottCrossSection fit; e+: McKinley-Feshbach) times the nuclear form factor
     above 100 MeV over its envelope. u_c puts hard collisions every C1 lambda_1, but at most mu_max per step on
     average; at most k_hard are sampled. ``um``: uniforms (_msc_uniforms(cfg), lanes) in (0, 1). Returns the new
-    direction."""
+    direction. mi (lanes): each lane's material in tables of several materials."""
     dt = d.dtype
     lnt = jnp.log(jnp.maximum(Tm, 1e-6))
-    k = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.msc_k, 1e-300)), pos, lnt, tb.lnt0, tb.dlnt))
-    scr = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.msc_s, 1e-300)), pos, lnt, tb.lnt0, tb.dlnt))
-    ue = jnp.clip(_e_tab(tb.msc_ue, pos, lnt, tb.lnt0, tb.dlnt), 0.0, 2.0)
-    env = jnp.maximum(_e_tab(tb.msc_env, pos, lnt, tb.lnt0, tb.dlnt), 1e-6)
-    lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, lnt, tb.lnt0, tb.dlnt))
-    zz = tb.msc_z
+    k = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.msc_k, 1e-300)), pos, lnt, tb.lnt0, tb.dlnt, mi))
+    scr = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.msc_s, 1e-300)), pos, lnt, tb.lnt0, tb.dlnt, mi))
+    ue = jnp.clip(_e_tab(tb.msc_ue, pos, lnt, tb.lnt0, tb.dlnt, mi), 0.0, 2.0)
+    env = jnp.maximum(_e_tab(tb.msc_env, pos, lnt, tb.lnt0, tb.dlnt, mi), 1e-6)
+    lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, lnt, tb.lnt0, tb.dlnt, mi))
+    zz = _pick(tb.msc_z, mi)
     s = jnp.maximum(s, 1e-12)
     # boundary: Rutherford rate of collisions above u_c = min(Sigma_1 / C1, mu_max / s)
     rate = jnp.minimum(1.0 / (cfg.msc_c1 * lam), cfg.msc_mu_max / s)
@@ -314,7 +399,7 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
     beta = jnp.sqrt(b2)
     b0 = beta - 0.7181228
     bk = jnp.stack([b0 ** i for i in range(6)], axis=-1)  # (lanes, 6)
-    aj = bk @ tb.mott_coef.T  # (lanes, 5)
+    aj = bk @ tb.mott_coef.T if mi is None else jnp.einsum("lk,ljk->lj", bk, tb.mott_coef[mi])  # (lanes, 5)
     alpha = 1.0 / 137.035999
     for j in range(cfg.msc_k_hard):
         on_nuc = uh[j, 1] < p_nuc
@@ -324,7 +409,7 @@ def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
         su = jnp.sqrt(u)
         r_em = jnp.maximum(aj[:, 0] + su * (aj[:, 1] + su * (aj[:, 2] + su * (aj[:, 3] + su * aj[:, 4]))), 0.0)
         r_ep = 1.0 - 0.5 * b2 * u - 0.5 * jnp.pi * alpha * zz * jnp.sqrt(0.5 * b2 * u) * (2.0 - u)
-        ff = jnp.where(on_nuc & (Tm > 100.0), 1.0 / (1.0 + tb.msc_ffa * p2 * u) ** 2, 1.0)
+        ff = jnp.where(on_nuc & (Tm > 100.0), 1.0 / (1.0 + _pick(tb.msc_ffa, mi) * p2 * u) ** 2, 1.0)
         acc = uh[j, 3] * env <= jnp.where(pos, r_ep, r_em) * ff
         hit = (j < nh) & acc
         d = jnp.where(hit[:, None], _rotate_u(d, u, 2.0 * jnp.pi * uh[j, 4]), d)
@@ -420,7 +505,7 @@ def _icum(b):
     return jnp.cumsum(b.astype(jnp.int32)).astype(jnp.int32)
 
 
-def _step(tb: Tables, cfg: Config, st: State) -> State:
+def _step(tb: Tables, cfg: Config, st: State, geo=None) -> State:
     dt = st.T.dtype
     n = cfg.n_cap
     from hepsimkernels.device.rng import counters, keyed_uniform, splitmix64
@@ -440,6 +525,21 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     uf = U[:, 20:20 + n_f].T
     um = U[:, 20 + n_f:].T
     kind, T, x, d = st.kind, st.T, st.x, st.d
+    mi = None  # each lane's material (tables of several materials)
+    if geo is not None:
+        # v0.0.22: the volume each lane is in and how far it can go before a boundary; a lane outside the geometry, or
+        # in a volume without material, leaves (its energy is escaped_mev)
+        cell, lab, dist = geo.next_boundary(x, d)
+        mat = geo.material(lab)
+        esc = (kind >= 0) & ((cell < 0) | (mat < 0))
+        e_esc = jnp.where(esc, T + jnp.where(kind == E_PLUS, 2 * ME, 0.0), 0.0)
+        kind = jnp.where(esc, DEAD, kind)
+        mi = jnp.maximum(mat, 0).astype(jnp.int32)
+        vol = jnp.where(cell >= 0, cell * geo.n_labels + lab, -1).astype(jnp.int32)
+    elif _multi(tb):
+        mi = jnp.zeros(kind.shape, jnp.int32)  # no geometry: the first material everywhere
+    tcut, kcut = _pick(tb.tcut, mi), _pick(tb.kcut, mi)
+    mc = tb.mc if mi is None else type(tb.mc)(*(v[mi] for v in tb.mc))
     alive = kind >= 0
     charged = (kind == E_MINUS) | (kind == E_PLUS)
     gamma = kind == GAMMA
@@ -448,20 +548,23 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     lnt = jnp.log(Tsafe)
 
     # ------------------------------------------------------------------ charged particles
-    sig_b = _e_tab(tb.sig_brem, pos, lnt, tb.lnt0, tb.dlnt)
-    sig_d = _e_tab(tb.sig_delta, pos, lnt, tb.lnt0, tb.dlnt)
-    sig_a = _e_tab(tb.sig_annih, pos, lnt, tb.lnt0, tb.dlnt)
+    sig_b = _e_tab(tb.sig_brem, pos, lnt, tb.lnt0, tb.dlnt, mi)
+    sig_d = _e_tab(tb.sig_delta, pos, lnt, tb.lnt0, tb.dlnt, mi)
+    sig_a = _e_tab(tb.sig_annih, pos, lnt, tb.lnt0, tb.dlnt, mi)
     sig = sig_b + sig_d + sig_a
-    r = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.rng, 1e-30)), pos, lnt, tb.lnt0, tb.dlnt))
+    r = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.rng, 1e-30)), pos, lnt, tb.lnt0, tb.dlnt, mi))
     s_int = jnp.where(sig > 0, -jnp.log(u[:, 0]) / jnp.maximum(sig, 1e-30), jnp.inf)
     s_lim = jnp.clip(cfg.f_range * r, cfg.s_min, cfg.s_max)
     s = jnp.minimum(jnp.minimum(s_int, s_lim), r)
+    if geo is not None:  # a step that reaches a boundary ends there, without a discrete interaction
+        at_b = charged & (dist < s)
+        s = jnp.minimum(s, dist)
     ranged = s >= r
-    T_mean = jnp.minimum(jnp.where(ranged, 0.0, _range_inverse(tb, pos, r - s)), T)
+    T_mean = jnp.minimum(jnp.where(ranged, 0.0, _range_inverse(tb, pos, r - s, mi)), T)
     if cfg.fluctuate and cfg.fluct_model == "universal":
         mean = T - T_mean
-        cut = jnp.minimum(tb.tcut, jnp.where(pos, Tsafe, 0.5 * Tsafe))  # min(production cut, Tmax)
-        fl = fluct.sample_universal_u(uf, mean, cut, tb.mc.I, tb.mc.e0)
+        cut = jnp.minimum(tcut, jnp.where(pos, Tsafe, 0.5 * Tsafe))  # min(production cut, Tmax)
+        fl = fluct.sample_universal_u(uf, mean, cut, mc.I, mc.e0)
         loss = jnp.where(ranged, T, jnp.clip(fl, 0.0, T))
         loss = jnp.where(jnp.isfinite(loss), loss, mean)
         T_post = jnp.where(charged, T - loss, T_mean)
@@ -469,8 +572,8 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         from hepsimkernels import eloss_jax
 
         mean = T - T_mean
-        fm = eloss_jax.sample_loss_electron(kf1, tb.mc, Tsafe, jnp.maximum(s, 1e-9), tb.tcut, mean, positron=False)
-        fp = eloss_jax.sample_loss_electron(kf2, tb.mc, Tsafe, jnp.maximum(s, 1e-9), tb.tcut, mean, positron=True)
+        fm = eloss_jax.sample_loss_electron(kf1, mc, Tsafe, jnp.maximum(s, 1e-9), tcut, mean, positron=False)
+        fp = eloss_jax.sample_loss_electron(kf2, mc, Tsafe, jnp.maximum(s, 1e-9), tcut, mean, positron=True)
         loss = jnp.where(ranged, T, jnp.clip(jnp.where(pos, fp, fm), 0.0, T))
         loss = jnp.where(jnp.isfinite(loss), loss, mean)
         T_post = jnp.where(charged, T - loss, T_mean)
@@ -478,26 +581,34 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         T_post = T_mean
     de_c = T - T_post
     hit = charged & (s_int < jnp.minimum(s_lim, r))
+    if geo is not None:
+        hit = hit & ~at_b
     lnp = jnp.log(jnp.maximum(T_post, 1e-6))
-    sb_p = _e_tab(tb.sig_brem, pos, lnp, tb.lnt0, tb.dlnt)
-    sd_p = _e_tab(tb.sig_delta, pos, lnp, tb.lnt0, tb.dlnt)
-    sa_p = _e_tab(tb.sig_annih, pos, lnp, tb.lnt0, tb.dlnt)
+    sb_p = _e_tab(tb.sig_brem, pos, lnp, tb.lnt0, tb.dlnt, mi)
+    sd_p = _e_tab(tb.sig_delta, pos, lnp, tb.lnt0, tb.dlnt, mi)
+    sa_p = _e_tab(tb.sig_annih, pos, lnp, tb.lnt0, tb.dlnt, mi)
     tot_p = jnp.maximum(sb_p + sd_p + sa_p, 1e-30)
     p_brem = sb_p / tot_p
-    is_brem = hit & (u[:, 1] < p_brem) & (T_post > tb.kcut)
+    is_brem = hit & (u[:, 1] < p_brem) & (T_post > kcut)
     # positron annihilation in flight (v0.0.8): the positron ends in two photons carrying T + 2 m_e
     is_ann = hit & pos & (u[:, 1] >= p_brem) & (u[:, 1] < (sb_p + sa_p) / tot_p)
     wmax = jnp.where(pos, T_post, 0.5 * T_post)
-    is_delta = hit & ~is_brem & ~is_ann & (wmax > tb.tcut)
+    is_delta = hit & ~is_brem & ~is_ann & (wmax > tcut)
     # brem photon energy
-    xb = jnp.where(pos, _lin2(tb.brem_q[1], tb.lnt0, tb.dlnt, lnp, u[:, 2]),
-                   _lin2(tb.brem_q[0], tb.lnt0, tb.dlnt, lnp, u[:, 2]))
-    k_b = tb.kcut * jnp.exp(xb * jnp.log(jnp.maximum(T_post, tb.kcut * 1.0001) / tb.kcut))
+    if mi is None:
+        xb = jnp.where(pos, _lin2(tb.brem_q[1], tb.lnt0, tb.dlnt, lnp, u[:, 2]),
+                       _lin2(tb.brem_q[0], tb.lnt0, tb.dlnt, lnp, u[:, 2]))
+    else:
+        xb = _lin2(tb.brem_q, tb.lnt0, tb.dlnt, lnp, u[:, 2], mi, pos.astype(jnp.int32))
+    k_b = kcut * jnp.exp(xb * jnp.log(jnp.maximum(T_post, kcut * 1.0001) / kcut))
     k_b = jnp.minimum(k_b, T_post)
     # delta energy and two-body angles
-    xd = jnp.where(pos, _lin2(tb.delta_q[1], tb.lnt0, tb.dlnt, lnp, u[:, 2]),
-                   _lin2(tb.delta_q[0], tb.lnt0, tb.dlnt, lnp, u[:, 2]))
-    w_d = tb.tcut * jnp.exp(xd * jnp.log(jnp.maximum(wmax, tb.tcut * 1.0001) / tb.tcut))
+    if mi is None:
+        xd = jnp.where(pos, _lin2(tb.delta_q[1], tb.lnt0, tb.dlnt, lnp, u[:, 2]),
+                       _lin2(tb.delta_q[0], tb.lnt0, tb.dlnt, lnp, u[:, 2]))
+    else:
+        xd = _lin2(tb.delta_q, tb.lnt0, tb.dlnt, lnp, u[:, 2], mi, pos.astype(jnp.int32))
+    w_d = tcut * jnp.exp(xd * jnp.log(jnp.maximum(wmax, tcut * 1.0001) / tcut))
     w_d = jnp.minimum(w_d, wmax)
     Tp = jnp.maximum(T_post, 1e-9)
     cos_d = jnp.sqrt(jnp.clip(w_d * (Tp + 2 * ME) / (Tp * (w_d + 2 * ME)), 0.0, 1.0))
@@ -512,9 +623,9 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     pc = jnp.sqrt(jnp.maximum(Tm * (Tm + 2 * ME), 1e-12))
     beta = pc / (Tm + ME)
     if cfg.msc == "mixed":
-        d_msc = _msc_mixed(tb, cfg, pos, Tm, s, d, um)
+        d_msc = _msc_mixed(tb, cfg, pos, Tm, s, d, um, mi)
     elif cfg.msc == "wentzel":
-        lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt))
+        lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt, mi))
         q = -jnp.expm1(-jnp.maximum(s, 1e-12) / lam)
         lnq = jnp.log(jnp.clip(q, 1e-10, 0.999))
         a_scr = jnp.exp(jnp.interp(lnq, tb.wentzel_lnq, tb.wentzel_lna))
@@ -522,17 +633,19 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         one_minus = jnp.clip(2.0 * a_scr * uw / (1.0 - uw + a_scr), 0.0, 2.0)
         d_msc = _rotate_u(d, one_minus, 2.0 * jnp.pi * u[:, 11])
     elif cfg.msc == "gauss":  # diagnostic: all-soft, u exponential (2D Gaussian in angle) with the same mean as wentzel
-        lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt))
+        lam = jnp.exp(_e_tab(jnp.log(tb.lam1), pos, jnp.log(jnp.maximum(Tm, 1e-6)), tb.lnt0, tb.dlnt, mi))
         q = -jnp.expm1(-jnp.maximum(s, 1e-12) / lam)
         one_minus = jnp.clip(-q * jnp.log(jnp.maximum(u[:, 10], 1e-30)), 0.0, 2.0)
         d_msc = _rotate_u(d, one_minus, 2.0 * jnp.pi * u[:, 11])
     else:
-        xs = jnp.maximum(s, 1e-9) / tb.x0_mm
+        xs = jnp.maximum(s, 1e-9) / _pick(tb.x0_mm, mi)
         theta0 = 13.6 / (beta * pc) * jnp.sqrt(xs) * jnp.maximum(1.0 + 0.038 * jnp.log(xs / beta ** 2), 0.1)
         thx, thy = theta0 * z[:, 0], theta0 * z[:, 1]
         th = jnp.minimum(jnp.sqrt(thx * thx + thy * thy), jnp.pi)
         d_msc = _rotate_u(d, 2.0 * jnp.sin(0.5 * th) ** 2, jnp.arctan2(thy, thx))
     chord = 0.5 * (d + d_msc)  # mean direction: lateral displacement and path-length correction
+    if geo is not None:  # a step ending on a boundary goes straight to it (no lateral displacement)
+        chord = jnp.where(at_b[:, None], d, chord)
     T_after = jnp.where(is_brem, T_post - k_b, jnp.where(is_delta, T_post - w_d, T_post))
     d_after = jnp.where(is_delta[:, None], _rotate_u(d_msc, omc_p, phi_d), d_msc)
     x_after = x + chord * s[:, None]
@@ -546,20 +659,25 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
 
     # ------------------------------------------------------------------ photons
     lnk = jnp.log(Tsafe)
-    sc = _lin(tb.sig_compton, tb.lnk0, tb.dlnk, lnk)
-    sp = _lin(tb.sig_pair, tb.lnk0, tb.dlnk, lnk)
-    sph = jnp.maximum(_lin(tb.sig_photo, tb.lnk0, tb.dlnk, lnk), 0.0)
-    spn = _lin(tb.sig_pnuc, tb.lnk0, tb.dlnk, lnk) * (1.0 if cfg.pnuc else 0.0)
+    sc = _lin(tb.sig_compton, tb.lnk0, tb.dlnk, lnk, mi)
+    sp = _lin(tb.sig_pair, tb.lnk0, tb.dlnk, lnk, mi)
+    sph = jnp.maximum(_lin(tb.sig_photo, tb.lnk0, tb.dlnk, lnk, mi), 0.0)
+    spn = _lin(tb.sig_pnuc, tb.lnk0, tb.dlnk, lnk, mi) * (1.0 if cfg.pnuc else 0.0)
     sig_g = jnp.maximum(sc + sp + sph + spn, 1e-30)
     absorb = gamma & (T < cfg.k_track)
     s_g = -jnp.log(u[:, 4]) / sig_g
     s_g = jnp.where(absorb, 0.0, s_g)
+    free = gamma & ~absorb  # photons that fly
+    if geo is not None:  # a free path beyond the boundary stops there, without an interaction (drawn again next step)
+        at_bg = free & (s_g > dist)
+        s_g = jnp.where(at_bg, dist, s_g)
+        free = free & ~at_bg
     x_g = x + d * s_g[:, None]
-    is_pair = gamma & ~absorb & (u[:, 5] < sp / sig_g) & (T > 2 * ME)
-    is_photo = gamma & ~absorb & ~is_pair & (u[:, 5] < (sp + sph) / sig_g)
-    is_pnuc = gamma & ~absorb & ~is_pair & ~is_photo & (u[:, 5] < (sp + sph + spn) / sig_g)
-    is_comp = gamma & ~absorb & ~is_pair & ~is_photo & ~is_pnuc
-    eps_c = _lin2(tb.compton_q, tb.lnk0, tb.dlnk, lnk, u[:, 6])
+    is_pair = free & (u[:, 5] < sp / sig_g) & (T > 2 * ME)
+    is_photo = free & ~is_pair & (u[:, 5] < (sp + sph) / sig_g)
+    is_pnuc = free & ~is_pair & ~is_photo & (u[:, 5] < (sp + sph + spn) / sig_g)
+    is_comp = free & ~is_pair & ~is_photo & ~is_pnuc
+    eps_c = _lin2(tb.compton_q, tb.lnk0, tb.dlnk, lnk, u[:, 6], mi)
     k_out = eps_c * T
     T_ce = T - k_out
     kap = T / ME
@@ -568,12 +686,12 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     d_g = _rotate_u(d, omc_g, phi_g)
     pe = T[:, None] * d - k_out[:, None] * d_g
     d_ce = pe / jnp.maximum(jnp.linalg.norm(pe, axis=1, keepdims=True), 1e-30)
-    eps_p = _lin2(tb.pair_q, tb.lnk0, tb.dlnk, lnk, u[:, 6])
+    eps_p = _lin2(tb.pair_q, tb.lnk0, tb.dlnk, lnk, u[:, 6], mi)
     T_pm = jnp.maximum(eps_p * T - ME, 0.0)
     T_pp = jnp.maximum((1.0 - eps_p) * T - ME, 0.0)
     if cfg.photon_model == "gammasec":  # Geant4 option 0's final states (hepsimkernels.gammasec_jax), keyed per lane
         k_out, d_g, T_ce, d_ce, T_pm, T_pp, gs_pm, gs_pp = _gammasec(
-            tb, step_key, T, d, gamma, is_comp, is_pair, (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d, d), cfg.gam_slots)
+            tb, step_key, T, d, gamma, is_comp, is_pair, (k_out, d_g, T_ce, d_ce, T_pm, T_pp, d, d), cfg.gam_slots, mi)
     elif cfg.photon_model != "tables":
         raise ValueError(f"photon_model: 'gammasec' or 'tables', got {cfg.photon_model!r}")
     t_after_g = st.t + s_g / C_MM_NS
@@ -591,9 +709,9 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
     # visible part of a photonuclear absorption (mostly de-excitation photons) over an electron's range: their
     # deposits get those lengths, not the step's alone (in JAXTPC, recombination follows de / dx; v0.0.11)
     r_after = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.rng, 1e-30)), pos, jnp.log(jnp.maximum(T_after, 1e-6)),
-                             tb.lnt0, tb.dlnt))
+                             tb.lnt0, tb.dlnt, mi))
     r_pn = jnp.exp(_e_tab(jnp.log(jnp.maximum(tb.rng, 1e-30)), pos, jnp.log(jnp.maximum(cfg.pnuc_visible * T, 1e-6)),
-                          tb.lnt0, tb.dlnt))
+                          tb.lnt0, tb.dlnt, mi))
     ddx_c = jnp.maximum(s, 1e-6) + jnp.where(stop & ~ranged & (T_after > 0), r_after, 0.0)
     ddx = jnp.where(charged, ddx_c, jnp.where(is_pnuc, jnp.maximum(r_pn, 1e-3), jnp.where(gamma, jnp.maximum(r, 1e-3),
                                                                                            1e-3)))
@@ -611,13 +729,20 @@ def _step(tb: Tables, cfg: Config, st: State) -> State:
         lost_mev=dep.lost_mev.at[st.sid].add(jnp.where(over, de, 0.0)), iters=dep.iters + 1,
         nuclear_mev=dep.nuclear_mev.at[st.sid].add(jnp.where(is_pnuc, (1.0 - cfg.pnuc_visible) * T, 0.0)),
         peak=jnp.maximum(dep.peak, _isum(alive)))
+    if geo is not None:
+        dep = dep._replace(vol=dep.vol.at[idx].set(vol, mode="drop"),
+                           escaped_mev=dep.escaped_mev.at[st.sid].add(e_esc))
 
     # ------------------------------------------------------------------ next buffer: survivors, then secondaries
     surv = (charged & ~stop & ~is_ann) | is_comp
+    k_s, d_s = k_out, d_g
+    if geo is not None:  # a photon stopped at a boundary flies on unchanged
+        surv = surv | at_bg
+        k_s, d_s = jnp.where(at_bg, T, k_out), jnp.where(at_bg[:, None], d, d_g)
     s_kind = jnp.where(surv, kind, DEAD)
-    s_T = jnp.where(charged, T_after, k_out)
+    s_T = jnp.where(charged, T_after, k_s)
     s_x = jnp.where(charged[:, None], x_after, x_g)
-    s_d = jnp.where(charged[:, None], d_after, d_g)
+    s_d = jnp.where(charged[:, None], d_after, d_s)
     s_t = jnp.where(charged, t_after_c, t_after_g)
     annih = (kind == E_PLUS) & stop
     iso = _isotropic(u[:, 8], u[:, 9])  # at rest: one photon's direction; in flight: the centre-of-mass direction
@@ -699,7 +824,8 @@ def _inject(cfg: Config, pr: Primaries, st: State) -> State:
         rkey=jnp.where(new, pr.rkey[p], st.rkey), nstep=jnp.where(new, jnp.uint64(0), st.nstep))
 
 
-def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS, rkeys=None) -> Deposits:
+def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS, rkeys=None,
+            geometry=None) -> Deposits:
     """Deposits of B primaries (energy (B,), vertex (B, 3), direction (B, 3)) through one particle buffer (B2).
 
     Primaries enter as lanes free up, so one call keeps the buffer full while showers of very different sizes run.
@@ -712,7 +838,12 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     nothing overflows the buffers; ``lost_mev`` says if it did), in any order. Without ``rkeys``, lane i's key comes
     from ``key`` and i, so identical primaries in one call still get independent showers (as before v0.0.19). Only the
     "urban" fluctuation model still draws from ``key`` per step. The uint64 keys need ``jax_enable_x64``; the floats
-    stay in the tables' dtype."""
+    stay in the tables' dtype.
+
+    geometry (v0.0.22): an ``ndgeometry.Geometry`` whose material indices are the tables' materials (device_tables of
+    a list in ``Geometry.material_names`` order). Each step then ends at the next volume boundary, lanes take their
+    volume's material, deposits carry ``vol``, and energy leaving the geometry is ``escaped_mev`` (B,). None: an
+    infinite medium of the tables' (first) material, as before."""
     if not jax.config.jax_enable_x64:
         raise RuntimeError("option B's keyed streams are uint64: enable jax_enable_x64 (float32 tables stay float32)")
     dt = tb.dlnt.dtype
@@ -733,13 +864,13 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
                    jnp.zeros((m,), dt), jnp.full((m,), -1, jnp.int32), jnp.full((m,), -1, jnp.int32),
                    jnp.zeros((m,), jnp.int32), jnp.array(0, jnp.int32), jnp.zeros((nb,), dt), jnp.zeros((nb,), dt),
                    jnp.array(0, jnp.int32),
-                   jnp.array(0, jnp.int32))
+                   jnp.array(0, jnp.int32), jnp.zeros((m,), jnp.int32), jnp.zeros((nb,), dt))
     st = State(jnp.full((n,), DEAD, jnp.int32), jnp.zeros((n,), dt), jnp.zeros((n, 3), dt),
                jnp.zeros((n, 3), dt).at[:, 2].set(1.0), jnp.zeros((n,), dt), jnp.full((n,), -1, jnp.int32),
                jnp.zeros((n,), jnp.int32), jnp.array(0, jnp.int32), jnp.array(0, jnp.int32), dep, key,
                jnp.zeros((n,), jnp.uint64), jnp.zeros((n,), jnp.uint64))
     st = lax.while_loop(lambda s: (jnp.any(s.kind >= 0) | (s.q < nb)) & (s.dep.iters < cfg.max_iter),
-                        lambda s: _step(tb, cfg, _inject(cfg, pr, s)), st)
+                        lambda s: _step(tb, cfg, _inject(cfg, pr, s), geometry), st)
     # anything still alive (or never started) at max_iter counts as lost
     left = jnp.where(st.kind >= 0, st.T + jnp.where(st.kind == E_PLUS, 2 * ME, 0.0), 0.0)
     lost = st.dep.lost_mev.at[st.sid].add(left)
@@ -747,30 +878,32 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     return st.dep._replace(lost_mev=lost)
 
 
-def shower(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS) -> Deposits:
-    """Deposits of one primary electron (or positron / photon) in infinite liquid argon."""
+def shower(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, primary=E_MINUS, geometry=None) -> Deposits:
+    """Deposits of one primary electron (or positron / photon), in infinite liquid argon or in ``geometry``."""
     dep = showers(tb, cfg, key, jnp.reshape(jnp.asarray(energy_mev), (1,)), jnp.reshape(jnp.asarray(vertex_mm), (1, 3)),
-                  jnp.reshape(jnp.asarray(direction), (1, 3)), primary)
-    return dep._replace(lost_mev=dep.lost_mev[0], nuclear_mev=dep.nuclear_mev[0])
+                  jnp.reshape(jnp.asarray(direction), (1, 3)), primary, geometry=geometry)
+    return dep._replace(lost_mev=dep.lost_mev[0], nuclear_mev=dep.nuclear_mev[0], escaped_mev=dep.escaped_mev[0])
 
 
-def make_shower_fn(tb: Tables, cfg: Config):
+def make_shower_fn(tb: Tables, cfg: Config, geometry=None):
     """jit-compiled ``(key, energy, vertex, direction) -> Deposits`` for one electron."""
-    return jax.jit(lambda key, e, v, d: shower(tb, cfg, key, e, v, d))
+    return jax.jit(lambda key, e, v, d: shower(tb, cfg, key, e, v, d, geometry=geometry))
 
 
-def make_showers_fn(tb: Tables, cfg: Config):
+def make_showers_fn(tb: Tables, cfg: Config, geometry=None):
     """jit-compiled ``(key, energies (B,), vertices (B, 3), directions (B, 3), rkeys=None) -> Deposits`` (B2; one
-    compile per B); ``rkeys``: the primaries' uint64 stream keys (``primary_keys``), else from ``key`` and the lane."""
-    return jax.jit(lambda key, e, v, d, rkeys=None: showers(tb, cfg, key, e, v, d, rkeys=rkeys))
+    compile per B); ``rkeys``: the primaries' uint64 stream keys (``primary_keys``), else from ``key`` and the lane.
+    geometry: see ``showers``."""
+    return jax.jit(lambda key, e, v, d, rkeys=None: showers(tb, cfg, key, e, v, d, rkeys=rkeys, geometry=geometry))
 
 
 def split_events(dep: Deposits, nb: int):
     """Per-primary NumPy deposits from a ``showers`` call; track ids renumbered so each primary's is 0."""
     n = int(dep.n)
-    a = {k: np.asarray(getattr(dep, k))[:n] for k in ("pos", "de", "dx", "dirn", "t", "tid", "anc", "pdg")}
+    a = {k: np.asarray(getattr(dep, k))[:n] for k in ("pos", "de", "dx", "dirn", "t", "tid", "anc", "pdg", "vol")}
     lost = np.asarray(dep.lost_mev)
     nuc = np.asarray(dep.nuclear_mev)
+    esc = np.asarray(dep.escaped_mev)
     order = np.argsort(a["anc"], kind="stable")
     bounds = np.searchsorted(a["anc"][order], np.arange(nb + 1))
     out = []
@@ -779,7 +912,8 @@ def split_events(dep: Deposits, nb: int):
         tid = a["tid"][o]
         out.append({"positions_mm": a["pos"][o], "de": a["de"][o], "dx": a["dx"][o], "dir": a["dirn"][o],
                     "t": a["t"][o], "tid": tid - (tid.min() if len(tid) else 0), "pdg": a["pdg"][o],
-                    "lost_mev": float(lost[b]), "nuclear_mev": float(nuc[b])})
+                    "vol": a["vol"][o], "lost_mev": float(lost[b]), "nuclear_mev": float(nuc[b]),
+                    "escaped_mev": float(esc[b])})
     return out, {"iters": int(dep.iters), "peak": int(dep.peak), "deposits": n}
 
 
@@ -788,5 +922,6 @@ def to_numpy(dep: Deposits):
     n = int(dep.n)
     g = lambda a: np.asarray(a)[:n]  # noqa: E731
     return {"positions_mm": g(dep.pos), "de": g(dep.de), "dx": g(dep.dx), "dir": g(dep.dirn), "t": g(dep.t),
-            "tid": g(dep.tid), "pdg": g(dep.pdg), "lost_mev": float(dep.lost_mev), "nuclear_mev": float(dep.nuclear_mev), "iters": int(dep.iters),
+            "tid": g(dep.tid), "pdg": g(dep.pdg), "vol": g(dep.vol), "lost_mev": float(dep.lost_mev),
+            "nuclear_mev": float(dep.nuclear_mev), "escaped_mev": float(dep.escaped_mev), "iters": int(dep.iters),
             "peak": int(dep.peak)}
