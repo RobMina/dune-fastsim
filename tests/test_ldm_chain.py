@@ -1,5 +1,5 @@
 """BdNMC rows -> option B primaries on the device (ldm.chain) against bdnmc-dune's HEPEVT path, the one the Geant4
-references were simulated from. Needs bdnmc-jax and bdnmc-dune (the [ldm] extra); run on UVA."""
+references were simulated from. Needs bdnmc-jax and bdnmc-dune (the [ldm] extra); run on the batch cluster."""
 
 import importlib.util
 
@@ -12,7 +12,7 @@ if not (importlib.util.find_spec("bdnmc_dune") and importlib.util.find_spec("bdn
 import jax  # noqa: E402
 
 if tuple(int(x) for x in jax.__version__.split(".")[:2]) < (0, 11):
-    # The port locks JAX 0.12.0.1; on 0.6.2 one 65536-trial block did not finish in 13 min (UVA job 23406583).
+    # The port locks JAX 0.12.0.1; on 0.6.2 one 65536-trial block did not finish in 13 min.
     pytest.skip(f"BdNMC's port needs JAX >= 0.11 (locks 0.12.0.1), not {jax.__version__}", allow_module_level=True)
 
 

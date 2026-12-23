@@ -1,4 +1,5 @@
-"""Option B (B0): physics anchors and cascade bookkeeping. Needs hep-simkernels (the [transport] extra); run on UVA."""
+"""Option B (B0): physics anchors and cascade bookkeeping. Needs hep-simkernels (the [transport] extra); run on the
+batch cluster."""
 
 import numpy as np
 import pytest

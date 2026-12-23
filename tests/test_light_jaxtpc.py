@@ -1,5 +1,5 @@
 """light.steps.jaxtpc_photon_fn: JAXTPC's photons and charge per deposit, back in deposit order. Needs JAXTPC_ROOT;
-run on UVA. Uses JAXTPC's own ND-LAr config."""
+run on the batch cluster. Uses JAXTPC's own ND-LAr config."""
 
 import numpy as np
 import pytest
