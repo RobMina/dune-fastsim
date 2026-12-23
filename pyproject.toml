@@ -20,7 +20,8 @@ jax = ["jax==0.12.0.1"]
 ldm = ["bdnmc-dune @ git+https://github.com/RobMina/bdnmc-dune.git@165be9ebd7cd8a6dbb1038e7ed3c62ea36235955"]
 # Option B transport: hep-simkernels (Geant4-matched e+- kernels, device helpers; needs hep-simlib installed first);
 # hep-simbench for the paired option B / Geant4 statistics (dunefastsim.paired).
-# Pinned to the three libraries' main of 2026-12-14. light.compare, light.gradcheck and ldm.chain need it too
+# hep-simlib and hep-simbench pinned to their main of 2026-12-14, hep-simkernels to d271c20 (its main of 2026-12-18,
+# before emsc moved to option 4's msc; README). light.compare, light.gradcheck and ldm.chain need it too
 # (hepsimkernels.device.shapes).
 transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@18cd80e326313633ac9a800b5ad324dd3a8d276d",
              "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@d271c20557cd34ea5aaac71681ea237ef687e28c",
