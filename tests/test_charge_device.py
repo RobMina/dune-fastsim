@@ -1,5 +1,5 @@
 """On-device volume split (charge.device) against JAXTPC's host-side build_deposit_data. Needs JAXTPC_ROOT; run on
-UVA. Uses JAXTPC's own ND-LAr config (70 pixel volumes)."""
+the batch cluster. Uses JAXTPC's own ND-LAr config (70 pixel volumes)."""
 
 import numpy as np
 import pytest

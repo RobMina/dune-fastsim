@@ -216,7 +216,7 @@ From v0.0.14 the whole package runs on 0.12.0.1 (below).
 
 dune-fastsim now runs on JAX 0.12.0.1 and Python 3.12-3.13, the version BdNMC's port locks; before, `[jax]` was 0.6.2,
 the version lumen 0.2 pins exactly. JAXTPC (declares `jax<0.7`) and lumen 0.2, lumen-tpc and tallymap are installed
-without their dependencies. Their own test suites on 0.12.0.1, against 0.6.2 as the baseline (UVA, same pins; the
+without their dependencies. Their own test suites on 0.12.0.1, against 0.6.2 as the baseline (same pins; the
 GPU rows ran with the same three changes as a source patch, the CPU rows also through `light.compat` on lumen as
 released, with identical results):
 
