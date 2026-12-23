@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.20)
+## Status (v0.0.21)
 
 | Piece | State |
 |---|---|
@@ -427,6 +427,16 @@ infinite liquid argon with the same primaries splits that deficit:
 - physics, option B against Geant4 in the same infinite argon: -0.70 +- 0.70 %;
 - geometry, the hall's passive structure, which option B does not model yet: -0.83 +- 0.72 %.
 Neither part is significant on its own. The reference's photon cuts and the photon attenuation were ruled out as causes.
+
+### hep-simkernels at d271c20 (v0.0.21)
+
+The `[transport]` extra pins hep-simkernels at `d271c20` (was `cc52add`). It brings the muon dE/dx corrections
+(hep-simkernels #57) and the exact nested navigator's box parameters and box lattice (#50, #51); option B does not
+use them yet. Every hep-simkernels function option B calls is unchanged between the two commits, and option B's
+tables for the eight ND module materials and a set of fixed-seed showers came out bitwise equal on both pins, in
+float32 and float64. The next merge on hep-simkernels main (#64) replaces `emsc`'s mixed multiple scattering with EM
+option 4's Goudsmit-Saunderson model; option B would have to be ported to it and revalidated, so the pin stops
+before it.
 
 ### Known issue: two ND-LAr layouts
 

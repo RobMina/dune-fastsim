@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dunefastsim"
-version = "0.0.20"
+version = "0.0.21"
 description = "JAX fast simulation of the DUNE Near Detector (ND-LAr charge and light) for light-dark-matter studies"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.14"  # jax 0.12.0.1: Python >= 3.12; lumen 0.2: <= 3.13
@@ -23,7 +23,7 @@ ldm = ["bdnmc-dune @ git+https://github.com/RobMina/bdnmc-dune.git@165be9ebd7cd8
 # Pinned to the three libraries' main of 2026-12-14. light.compare, light.gradcheck and ldm.chain need it too
 # (hepsimkernels.device.shapes).
 transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@18cd80e326313633ac9a800b5ad324dd3a8d276d",
-             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@cc52add0557af01ec74fe72b3cdb261eedc99241",
+             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@d271c20557cd34ea5aaac71681ea237ef687e28c",
              "hep-simbench @ git+https://github.com/RobMina/hep-simbench.git@d4525b270b3e32b2ed013de9a15ef97445ecd9f0"]
 test = ["pytest"]
 # Charge (JAXTPC) is NOT an extra: it has no licence yet and only supports an editable install from a checkout.
