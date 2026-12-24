@@ -20,12 +20,12 @@ jax = ["jax==0.12.0.1"]
 ldm = ["bdnmc-dune @ git+https://github.com/RobMina/bdnmc-dune.git@165be9ebd7cd8a6dbb1038e7ed3c62ea36235955"]
 # Option B transport: hep-simkernels (Geant4-matched e+- kernels, device helpers; needs hep-simlib installed first);
 # hep-simbench for the paired option B / Geant4 statistics (dunefastsim.paired).
-# hep-simlib and hep-simbench pinned to their main of 2026-12-14, hep-simkernels to f21412c (branch
+# hep-simlib and hep-simbench pinned to their main of 2026-12-14, hep-simkernels to f69ea54 (branch
 # pin-d271c20-lattice-gdml: its main of 2026-12-18, d271c20, before emsc moved to option 4's msc, plus the lattice
 # and GDML reader changes of hep-simkernels #74 and #75; README). light.compare, light.gradcheck and ldm.chain need it too
 # (hepsimkernels.device.shapes).
 transport = ["hep-simlib @ git+https://github.com/RobMina/hep-simlib.git@18cd80e326313633ac9a800b5ad324dd3a8d276d",
-             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@f21412cf4f647f18b22f37896595518529ccd685",
+             "hep-simkernels @ git+https://github.com/RobMina/hep-simkernels.git@f69ea54e45292ab560dd9901ba9d7882ed3d4afc",
              "hep-simbench @ git+https://github.com/RobMina/hep-simbench.git@d4525b270b3e32b2ed013de9a15ef97445ecd9f0"]
 test = ["pytest"]
 # Charge (JAXTPC) is NOT an extra: it has no licence yet and only supports an editable install from a checkout.
