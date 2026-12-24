@@ -438,6 +438,14 @@ float32 and float64. The next merge on hep-simkernels main (#64) replaces `emsc`
 option 4's Goudsmit-Saunderson model; option B would have to be ported to it and revalidated, so the pin stops
 before it.
 
+### hep-simkernels at f21412c (v0.0.22)
+
+The `[transport]` extra pins hep-simkernels at `f21412c`, on its branch `pin-d271c20-lattice-gdml`: `d271c20` plus the
+commits of hep-simkernels #74 (`lattice.nested_arrays`, regular arrays of daughters as box lattices) and #75
+(`gdml.in_mm`, and composites without MEE in `csg`), which the module columns below need. The pin stays off
+hep-simkernels main for the reason above (#64). The two change only hep-simkernels' `lattice`, `gdml` and `csg`,
+which option B calls only in the module columns.
+
 ### Option B in the module columns (v0.0.22)
 
 Option B can run in ND-LAr's module columns instead of infinite liquid argon (`transport.ndgeometry`, `showers(...,
