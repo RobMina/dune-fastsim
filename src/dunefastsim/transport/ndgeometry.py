@@ -8,11 +8,11 @@ not 35. On the device the column is a ``csg_jax.DeviceNestedNavigator``; ``Geome
 step is in, its material index and the distance to the next boundary.
 
 Every volume of the column is kept, the 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays
-(``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPMs in each mask) are box lattices
-in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one element of each array, not for
-all of them, with the same volumes and labels as the column read flat. Steps in an array's lattice box also stop at
-its cell faces. Everything outside the columns (the gratings above them, the cryostat, the hall) is outside the
-geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
+(``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPM masks with their two SiPMs in each
+ArCLight) are box lattices in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one element of
+each array, not for all of them, with the same volumes and labels as the column read flat. Steps in an array's lattice
+box also stop at its cell faces. Everything outside the columns (the gratings above them, the cryostat, the hall) is
+outside the geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
 
 The GDML gives lengths in cm, placements by reference and materials without MEE: the cell is rewritten in mm with
 inline placements (``hepsimkernels.gdml.in_mm``), and hepsimkernels.csg gives the materials Geant4's I.
@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 COLUMN = "volArgonColumn"
-ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM")  # regular arrays of identical daughters, as lattices
+ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM_Mask")  # regular arrays of identical daughters, as lattices
 WORLD = "dunefastsim_cell"
 SMAX_MM = 10000.0  # longest distance asked of the navigator (a step never leaves its cell, at most ~3.5 m across)
 BARN_MM2 = 1e-22

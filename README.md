@@ -460,13 +460,13 @@ argon is hepsimkernels.photoelectric's (Livermore, EPICS2017). Argon keeps the 0
 material takes its reference production cut. Deposits carry their volume (`vol`), and energy leaving the columns is
 `escaped_mev`.
 
-Every volume of a column is kept, its 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays
-(pixel planes on each anode, ASICs on each pixel plane, SiPMs in each mask: `ndgeometry.ARRAYS`) are box lattices in
-their mothers (hep-simkernels' `lattice.nested_arrays`), so a particle pays for one element of each array, not for
-all 4480. The volumes and labels are those of the column read flat; steps in an array's lattice box also stop at its
-cell faces. The cell is rewritten in mm with inline placements (`gdml.in_mm`), and the GDML's materials, which have
-no MEE, get Geant4's I. Left out: everything outside the columns (gratings, cryostat, hall); a particle that leaves
-the columns is gone. Without a geometry, option B runs as in v0.0.21.
+Every volume of a column is kept, its 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays (pixel
+planes on each anode, ASICs on each pixel plane, SiPM masks with their two SiPMs in each ArCLight: `ndgeometry.ARRAYS`)
+are box lattices in their mothers (hep-simkernels' `lattice.nested_arrays`), so a particle pays for one element of each
+array, not for all 4480. The volumes and labels are those of the column read flat; steps in an array's lattice box also
+stop at its cell faces. The cell is rewritten in mm with inline placements (`gdml.in_mm`), and the GDML's materials,
+which have no MEE, get Geant4's I. Left out: everything outside the columns (gratings, cryostat, hall); a particle that
+leaves the columns is gone. Without a geometry, option B runs as in v0.0.21.
 
 ### Known issue: two ND-LAr layouts
 
