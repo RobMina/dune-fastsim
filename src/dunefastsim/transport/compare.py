@@ -47,6 +47,11 @@ PRIMARY_MM = 50.0  # primary electron: first 5 cm of track
 SEG_EDGES = np.linspace(0.0, 10.0, 201)  # MeV/cm, fixed-length dE/dx histograms (overflow in the last bin)
 
 
+
+def _pad_dirs(d, pad):
+    """Directions padded with pad unit vectors (0, 0, 1) for the batch's empty slots (their energy is 0 or ignored)."""
+    return np.concatenate([d, np.tile([0.0, 0.0, 1.0], (pad, 1)).astype(d.dtype)]) if pad else d
+
 def fixed_length_dedx(tid, t, de, dx, length_mm, first_mm=None, track=None):
     """dE/dx (MeV/cm) of every full segment of length ``length_mm`` along each track.
 
@@ -344,7 +349,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             pad = b_batch - len(idx)
             e = np.pad(ke[idx], (0, pad))
             v = np.pad(vtx[idx], ((0, pad), (0, 0)))
-            d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+            d = _pad_dirs(direc[idx], pad)
             t0 = time.perf_counter()
             # keyed streams: each primary's shower depends on its own content and the seed, not on its batch
             out = fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(seed, e, v, d))
@@ -384,7 +389,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
         pad = batch - len(idx)
         e = np.pad(ke[idx], (0, pad), constant_values=100.0)
         v = np.pad(vtx[idx], ((0, pad), (0, 0)))
-        d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+        d = _pad_dirs(direc[idx], pad)
         t0 = time.perf_counter()
         out = f(jax.random.fold_in(key, b), e, v, d)
         pos = np.asarray(out["positions_mm"], np.float64)
@@ -539,6 +544,10 @@ def main(argv=None) -> int:
         from dunefastsim.transport import cascade as cs
         b_cfg = cs.Config(n_cap=a.n_cap, m_cap=a.m_cap, fill=a.fill, s_max=a.s_max, fluctuate=not a.no_fluct,
                           fluct_model=a.fluct, k_track=a.k_track, gam_slots=a.gam_slots)
+    if a.gdml and a.model != "B":
+        p.error("--gdml runs option B in the module columns: use it with --model B")
+    if (a.photoelectric_dir or a.cell_cache) and not a.gdml:
+        p.error("--photoelectric-dir and --cell-cache apply only with --gdml")
     b_tab, b_geo = None, None
     if a.model == "B" and a.gdml:
         from dunefastsim.transport import ndgeometry as ng

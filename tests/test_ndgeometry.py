@@ -1,6 +1,7 @@
-"""Option B in a geometry (v0.0.22): transport.ndgeometry on a synthetic column GDML, tables of several materials,
-and showers stepping across volume boundaries, in float32 and float64. DUNE's hall GDML is not redistributed, so the
-checks on it (the 70 active boxes, the column lattice) run where it is (README, "Option B in the module columns")."""
+"""Option B in a geometry (v0.0.22): transport.ndgeometry on a synthetic column GDML (also written in cm with
+placements by reference, as DUNE's is), tables of several materials and of one, and showers stepping across volume
+boundaries, in float32 and float64. DUNE's hall GDML is not redistributed: it is not read here (README, "Option B in
+the module columns")."""
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -35,8 +36,21 @@ ORIGIN, PITCH, SHAPE = np.array([-500.0, 0.0, 0.0]), np.array([1000.0, 1000.0, 1
 DTYPES = [jnp.float64, jnp.float32]
 
 
-def _gdml(path):
+def _gdml(path, column=COLUMN, cm=False):
+    """The world GDML of two columns: in mm with inline positions, or (cm=True) in cm with every placement by
+    reference to a defined position."""
     root = ET.Element("gdml")
+    define = ET.SubElement(root, "define") if cm else None
+    u = 0.1 if cm else 1.0
+    lunit = "cm" if cm else "mm"
+
+    def place(pv, pos, key):
+        if cm:
+            ET.SubElement(define, "position", name=key, unit="cm", **{a: repr(q * u) for a, q in zip("xyz", pos)})
+            ET.SubElement(pv, "positionref", ref=key)
+        else:
+            ET.SubElement(pv, "position", unit="mm", **dict(zip("xyz", map(str, pos))))
+
     mats = ET.SubElement(root, "materials")
     for name, (z, a) in ELEMENTS.items():
         e = ET.SubElement(mats, "element", name=name + "0x1", Z=str(z))
@@ -47,12 +61,12 @@ def _gdml(path):
         for el, w in fr.items():
             ET.SubElement(m, "fraction", n=str(w), ref=el + "0x1")
     solids, structure = ET.SubElement(root, "solids"), ET.SubElement(root, "structure")
-    ET.SubElement(solids, "box", name="world", lunit="mm", x="1e5", y="1e5", z="1e5")
+    ET.SubElement(solids, "box", name="world", lunit=lunit, x=repr(1e5 * u), y=repr(1e5 * u), z=repr(1e5 * u))
     vols = {}
-    for name, mat, half, pos, mother in COLUMN:
+    for k, (name, mat, half, pos, mother) in enumerate(column):
         if name not in vols:  # one logical volume per name, placed once per entry
-            ET.SubElement(solids, "box", name="s_" + name, lunit="mm", x=str(2 * half[0]), y=str(2 * half[1]),
-                          z=str(2 * half[2]))
+            ET.SubElement(solids, "box", name="s_" + name, lunit=lunit, x=repr(2 * half[0] * u),
+                          y=repr(2 * half[1] * u), z=repr(2 * half[2] * u))
             v = ET.Element("volume", name=name + "0x3")
             ET.SubElement(v, "materialref", ref=mat + "0x2")
             ET.SubElement(v, "solidref", ref="s_" + name)
@@ -60,7 +74,7 @@ def _gdml(path):
         if mother is not None:
             p = ET.SubElement(vols[mother], "physvol")
             ET.SubElement(p, "volumeref", ref=name + "0x3")
-            ET.SubElement(p, "position", unit="mm", **dict(zip("xyz", map(str, pos))))
+            place(p, pos, f"pos{k}")
     for name in reversed(list(vols)):
         structure.append(vols[name])
     world = ET.SubElement(structure, "volume", name="World0x3")
@@ -69,7 +83,7 @@ def _gdml(path):
     for c in range(2):
         p = ET.SubElement(world, "physvol")
         ET.SubElement(p, "volumeref", ref="volArgonColumn0x3")
-        ET.SubElement(p, "position", unit="mm", x=str(-500 + 1000 * c), y="0", z="0")
+        place(p, (-500 + 1000 * c, 0, 0), f"col{c}")
     ET.SubElement(ET.SubElement(root, "setup"), "world", ref="World0x3")
     ET.ElementTree(root).write(path)
     return path
@@ -184,13 +198,15 @@ def test_lookups_by_material_equal_each_materials_own_tables(host_tables, dtype)
 @pytest.mark.parametrize("dtype", DTYPES, ids=["float64", "float32"])
 def test_showers_in_the_geometry_conserve_energy_and_stay_in_their_volumes(device, host, host_tables, dtype):
     """Declared check C3: per primary, deposits + escaped + nuclear + lost = primary energy (1e-6 float64, 2e-4
-    float32); every deposit's volume has a material and holds the deposit; one primary aimed through the G10 wall
-    deposits in it; one started outside the columns escapes whole."""
+    float32); every deposit's volume has a material and holds the deposit (also for an electron running 1 mm beside
+    the chips, parallel to them, where a displaced step could cross into them); one primary aimed through the G10
+    wall deposits in it; one started outside the columns escapes whole."""
     tb = cs.device_tables(host_tables, dtype)
     cfg = cs.Config(n_cap=2048, m_cap=1 << 17)
-    e = np.array([200.0, 500.0, 300.0, 50.0])
-    v = np.array([[-700.0, 0.0, 0.0], [300.0, 10.0, -20.0], [-500.0, 100.0, 50.0], [0.0, 0.0, 2000.0]])
-    d = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+    e = np.array([200.0, 500.0, 300.0, 50.0, 30.0])
+    v = np.array([[-700.0, 0.0, 0.0], [300.0, 10.0, -20.0], [-500.0, 100.0, 50.0], [0.0, 0.0, 2000.0],
+                  [295.0, -150.0, 50.0]])
+    d = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
     out = cs.make_showers_fn(tb, cfg, geometry=device)(jax.random.PRNGKey(0), e, v, d, cs.primary_keys(0, e, v, d))
     evs, info = cs.split_events(out, len(e))
     tol = 1e-6 if dtype == jnp.float64 else 2e-4
@@ -209,3 +225,43 @@ def test_showers_in_the_geometry_conserve_energy_and_stay_in_their_volumes(devic
     _, lab0 = device.decode_vol(evs[0]["vol"])
     assert evs[0]["de"][np.isin(lab0, wall)].sum() > 0
     assert len(evs[3]["de"]) == 0 and evs[3]["escaped_mev"] == pytest.approx(e[3], rel=tol)
+
+
+def test_cell_in_cm_with_references_is_the_mm_cell(tmp_path, host):
+    """A world written as DUNE's is (lengths in cm, placements by reference) gives the mm cell's volumes."""
+    cm = ng.from_cell(ng.cell_gdml(_gdml(tmp_path / "cm.gdml", cm=True), tmp_path / "cell.gdml"), ORIGIN, PITCH, SHAPE,
+                      device=False)
+    assert cm.labels == host.labels and cm.material_names == host.material_names
+    x = np.random.default_rng(4).uniform([-1000, -500, -500], [1000, 500, 500], (20000, 3))
+    for a, b in zip(cm.lattice.locate(x), host.lattice.locate(x)):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_one_material_geometry(tmp_path, dtype):
+    """A column of liquid argon only: tables of one material, showers that stay and conserve energy."""
+    path = ng.cell_gdml(_gdml(tmp_path / "w.gdml", column=COLUMN[:1]), tmp_path / "cell.gdml")
+    geo = ng.from_cell(path, ORIGIN, PITCH, SHAPE, device=True)
+    assert geo.material_names == ("LAr",)
+    tb = cs.device_tables(ng.tables(geo, photoelectric=toy_photoelectric, **SMALL), dtype)
+    e, v, d = np.array([100.0]), np.array([[-500.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 1.0]])
+    out = cs.make_showers_fn(tb, cs.Config(n_cap=1024, m_cap=1 << 16), geometry=geo)(
+        jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
+    (ev,), _ = cs.split_events(out, 1)
+    total = ev["de"].astype(np.float64).sum() + ev["escaped_mev"] + ev["nuclear_mev"] + ev["lost_mev"]
+    np.testing.assert_allclose(total, e[0], rtol=1e-6 if dtype == jnp.float64 else 2e-4)
+
+
+def test_build(tmp_path):
+    """build: the column's lattice from its placements (names with pointer suffixes), the cell cached under a hash of
+    the input, every name in arrays required."""
+    pytest.importorskip("bdnmc_dune")
+    world = _gdml(tmp_path / "w.gdml", cm=True)
+    geo = ng.build(world, device=False, arrays=("volTPCAsic",), cache_dir=tmp_path / "cache", offset_mm=(0, 0, 0))
+    np.testing.assert_allclose(geo.lattice.pitch, [1000.0, 1000.0, 1000.0])
+    assert geo.arrays == ("volTPCAsic",) and len(list((tmp_path / "cache").glob("cell_*.gdml"))) == 1
+    assert not list((tmp_path / "cache").glob("*.part"))
+    with pytest.raises(ValueError, match="volPixelPlane"):
+        ng.build(world, device=False, arrays=("volTPCAsic", "volPixelPlane"), cache_dir=tmp_path / "cache",
+                 offset_mm=(0, 0, 0))
+

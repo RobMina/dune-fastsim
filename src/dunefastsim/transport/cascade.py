@@ -534,7 +534,8 @@ def _step(tb: Tables, cfg: Config, st: State, geo=None) -> State:
         esc = (kind >= 0) & ((cell < 0) | (mat < 0))
         e_esc = jnp.where(esc, T + jnp.where(kind == E_PLUS, 2 * ME, 0.0), 0.0)
         kind = jnp.where(esc, DEAD, kind)
-        mi = jnp.maximum(mat, 0).astype(jnp.int32)
+        # tables of one material (a geometry of one material) take no index
+        mi = jnp.maximum(mat, 0).astype(jnp.int32) if _multi(tb) else None
         vol = jnp.where(cell >= 0, cell * geo.n_labels + lab, -1).astype(jnp.int32)
     elif _multi(tb):
         mi = jnp.zeros(kind.shape, jnp.int32)  # no geometry: the first material everywhere
@@ -644,8 +645,16 @@ def _step(tb: Tables, cfg: Config, st: State, geo=None) -> State:
         th = jnp.minimum(jnp.sqrt(thx * thx + thy * thy), jnp.pi)
         d_msc = _rotate_u(d, 2.0 * jnp.sin(0.5 * th) ** 2, jnp.arctan2(thy, thx))
     chord = 0.5 * (d + d_msc)  # mean direction: lateral displacement and path-length correction
-    if geo is not None:  # a step ending on a boundary goes straight to it (no lateral displacement)
-        chord = jnp.where(at_b[:, None], d, chord)
+    if geo is not None:
+        # a step ending on a boundary goes straight to it (no lateral displacement); so does a step whose displaced
+        # chord would leave the volume (or start into another one, from a point on a face): the chord's endpoint and
+        # midpoint then stay in the volume whose material the step used (Geant4 keeps the displacement inside the
+        # safety)
+        cl = jnp.linalg.norm(chord, axis=1)
+        uc = chord / jnp.maximum(cl, 1e-12)[:, None]
+        cell_c, lab_c, dist_c = geo.next_boundary(x, uc)
+        leaves = (dist_c < cl * s) | (cell_c != cell) | (lab_c != lab)
+        chord = jnp.where((at_b | (charged & leaves))[:, None], d, chord)
     T_after = jnp.where(is_brem, T_post - k_b, jnp.where(is_delta, T_post - w_d, T_post))
     d_after = jnp.where(is_delta[:, None], _rotate_u(d_msc, omc_p, phi_d), d_msc)
     x_after = x + chord * s[:, None]

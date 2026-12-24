@@ -8,11 +8,11 @@ not 35. On the device the column is a ``csg_jax.DeviceNestedNavigator``; ``Geome
 step is in, its material index and the distance to the next boundary.
 
 Every volume of the column is kept, the 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays
-(``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPM masks with their two SiPMs in each
-ArCLight) are box lattices in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one element of
-each array, not for all of them, with the same volumes and labels as the column read flat. Steps in an array's lattice
-box also stop at its cell faces. Everything outside the columns (the gratings above them, the cryostat, the hall) is
-outside the geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
+(``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPM masks in each ArCLight and the two
+SiPMs in each mask) are box lattices in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one
+element of each array, not for all of them, with the same volumes and labels as the column read flat. Steps in an
+array's lattice box also stop at its cell faces. Everything outside the columns (the gratings above them, the cryostat,
+the hall) is outside the geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
 
 The GDML gives lengths in cm, placements by reference and materials without MEE: the cell is rewritten in mm with
 inline placements (``hepsimkernels.gdml.in_mm``), and hepsimkernels.csg gives the materials Geant4's I.
@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 COLUMN = "volArgonColumn"
-ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM_Mask")  # regular arrays of identical daughters, as lattices
+ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM_Mask", "volSiPM")  # regular arrays of identical daughters
 WORLD = "dunefastsim_cell"
 SMAX_MM = 10000.0  # longest distance asked of the navigator (a step never leaves its cell, at most ~3.5 m across)
 BARN_MM2 = 1e-22
@@ -44,6 +44,14 @@ BARN_MM2 = 1e-22
 def _base(name: str) -> str:
     """A GDML name without its pointer suffix (name0x1234...)."""
     return re.sub(r"0x[0-9a-fA-F]+$", "", name)
+
+
+def _column_name(names, column, where):
+    """The one GDML volume name whose base (without pointer suffix) is ``column``."""
+    full = [n for n in names if _base(n) == column]
+    if len(full) != 1:
+        raise ValueError(f"{where}: {column} names {len(full)} volumes, not one")
+    return full[0]
 
 
 def cell_gdml(gdml_path, out_path, column: str = COLUMN) -> Path:
@@ -55,12 +63,7 @@ def cell_gdml(gdml_path, out_path, column: str = COLUMN) -> Path:
     root = ET.parse(gdml_path).getroot()
     structure = root.find("structure")
     vols = {v.get("name"): v for v in structure.findall("volume")}
-    by_base = {}
-    for n in vols:
-        by_base.setdefault(_base(n), []).append(n)
-    if len(by_base.get(column, [])) != 1:
-        raise ValueError(f"{gdml_path}: {column} names {len(by_base.get(column, []))} volumes, not one")
-    top = by_base[column][0]
+    top = _column_name(vols, column, gdml_path)
     keep = []
 
     def walk(name):
@@ -122,8 +125,10 @@ def column_lattice(gdml_path, column: str = COLUMN, offset_mm=None):
 
     geom = gdml.load(str(gdml_path))
     off = ndlar.boxes_from_gdml(str(gdml_path)).offset_mm() if offset_mm is None else np.asarray(offset_mm, float)
+    names = [v.get("name") for v in ET.parse(gdml_path).getroot().find("structure").findall("volume")]
+    full = _column_name(names, column, gdml_path)
     centres = []
-    for _, rot, pos in geom.instances(column):
+    for _, rot, pos in geom.instances(full):
         if not np.allclose(rot, np.eye(3), atol=1e-9):
             raise ValueError(f"{column}: a placement is rotated; the lattice shifts cells without rotation")
         centres.append(np.asarray(pos, float) - off)
@@ -132,11 +137,13 @@ def column_lattice(gdml_path, column: str = COLUMN, offset_mm=None):
     shape = tuple(len(v) for v in axes)
     if int(np.prod(shape)) != len(c):
         raise ValueError(f"{column}: {len(c)} placements do not fill a {shape} grid")
-    size = 2.0 * np.asarray(geom.box_half(column), float)
+    size = 2.0 * np.asarray(geom.box_half(full), float)
     pitch = np.array([np.diff(v).mean() if len(v) > 1 else size[a] for a, v in enumerate(axes)])
     for a, v in enumerate(axes):
         if len(v) > 1 and not np.allclose(np.diff(v), pitch[a], atol=1e-6):
             raise ValueError(f"{column}: uneven spacing along axis {a}: {np.diff(v)}")
+        if pitch[a] < size[a] - 1e-6:            # a gap between columns (pitch > size) is outside the geometry
+            raise ValueError(f"{column}: pitch {pitch[a]} mm along axis {a} is less than the column's {size[a]} mm")
     return np.array([v[0] for v in axes]), pitch, shape
 
 
@@ -196,19 +203,40 @@ def _nested(cell_path):
 
 def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_mm=None) -> Geometry:
     """The columns of ``gdml_path`` as a Geometry: on the device (jax.numpy, traceable) or, device=False, on the host
-    (NumPy, for checks). The cell GDML is written to ``cache_dir`` (default: a new temporary directory), named by the
-    input's name and size."""
-    gdml_path = Path(gdml_path)
-    tag = hashlib.sha256(f"{gdml_path.name}|{gdml_path.stat().st_size}|mm-inline".encode())
-    if cache_dir is None:
-        import tempfile
+    (NumPy, for checks). Every name in ``arrays`` must be in the column (a typo would fall back to the costlier flat
+    navigation). The cell GDML is kept in ``cache_dir`` (default: none kept), named by a hash of the input's bytes,
+    the column, dunefastsim's version and hep-simkernels' GDML rewriter, and written atomically (a parallel job or a
+    crash never leaves a partial file under that name)."""
+    import os
+    import tempfile
 
-        cache_dir = tempfile.mkdtemp(prefix="dunefastsim-cell-")
-    cell = Path(cache_dir) / f"cell_{tag.hexdigest()[:16]}.gdml"
-    if not cell.exists():
-        cell_gdml(gdml_path, cell)
+    import hepsimkernels.gdml as hg
+
+    import dunefastsim
+
+    gdml_path = Path(gdml_path)
+    tag = hashlib.sha256()
+    for part in (gdml_path.read_bytes(), COLUMN.encode(), dunefastsim.__version__.encode(),
+                 Path(hg.__file__).read_bytes()):
+        tag.update(hashlib.sha256(part).digest())
     origin, pitch, shape = column_lattice(gdml_path, offset_mm=offset_mm)
-    return from_cell(cell, origin, pitch, shape, device, arrays)
+    with tempfile.TemporaryDirectory(prefix="dunefastsim-cell-") as tmp:
+        cell = Path(cache_dir or tmp) / f"cell_{tag.hexdigest()[:16]}.gdml"
+        if not cell.exists():
+            cell.parent.mkdir(parents=True, exist_ok=True)
+            fd, part = tempfile.mkstemp(dir=cell.parent, prefix=cell.stem + ".", suffix=".part")
+            os.close(fd)
+            part = Path(part)
+            try:
+                cell_gdml(gdml_path, part)
+                os.replace(part, cell)
+            finally:
+                part.unlink(missing_ok=True)
+        geo = from_cell(cell, origin, pitch, shape, device, arrays)
+    missing = [a for a in arrays if a not in geo.arrays]
+    if missing:
+        raise ValueError(f"{gdml_path}: no {missing} in {COLUMN} (arrays to build as lattices)")
+    return geo
 
 
 def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAYS) -> Geometry:
@@ -238,7 +266,8 @@ def tables(geometry: Geometry, photoelectric=None, **build_kw):
     """emphysics.build_tables for every material of the geometry, in its material order (for
     cascade.device_tables(list)). Delta cuts: liquid argon keeps build_tables' tcut (0.22 MeV unless build_kw sets
     it), so option B in the columns and in infinite argon use the same argon tables; every other material takes its
-    reference production cut (ndmaterials.cuts_mev). photoelectric: (Z, k) -> barn for elements other than argon
+    reference electron production cut (ndmaterials.cuts_mev). The bremsstrahlung photon cut (kcut, 0.1 MeV unless
+    build_kw sets it) is the same in every material. photoelectric: (Z, k) -> barn for elements other than argon
     (default photoelectric_barn(): Livermore EPICS2017)."""
     from dunefastsim.transport import emphysics as em
     from dunefastsim.transport import ndmaterials as nm
