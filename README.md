@@ -440,12 +440,13 @@ before it.
 
 ### hep-simkernels at main with emsc_mixed (v0.0.22)
 
-The `[transport]` extra pins hep-simkernels at `5b8dd97` (was `d271c20`): its main of 2026-12-25 plus `emsc_mixed`
-(hep-simkernels #82). On main, `emsc` is EM option 4's Goudsmit-Saunderson and WentzelVI multiple scattering; the
-mixed model option B samples (a class II scheme on the screened-Rutherford cross section with the Mott factor) is now
-`emsc_mixed`, the same functions and values as `emsc` had at `d271c20`, and option B imports it. Option B's physics
-does not change: its tables for the eight ND module materials and eight fixed-seed electron showers (20 MeV to 5 GeV)
-came out bitwise equal on both pins, in float32 and float64 (351 and 79 arrays, about 49,000 deposits each).
+The `[transport]` extra pins hep-simkernels at `ae36d93` (was `d271c20`): its main of 2026-12-25, which adds
+`emsc_mixed` (hep-simkernels #82). On main, `emsc` is EM option 4's Goudsmit-Saunderson and WentzelVI multiple
+scattering; the mixed model option B samples (a class II scheme on the screened-Rutherford cross section with the Mott
+factor) is now `emsc_mixed`, the same functions and values as `emsc` had at `d271c20`, and option B imports it. Option
+B's physics does not change: its tables for the eight ND module materials and eight fixed-seed electron showers (20
+MeV to 5 GeV) came out bitwise equal on both pins, in float32 and float64 (351 and 79 arrays, about 49,000 deposits
+each; checked at #82's head 5b8dd97, whose modules option B uses are the same at ae36d93).
 
 ### Known issue: two ND-LAr layouts
 
