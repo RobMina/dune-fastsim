@@ -319,8 +319,8 @@ class HostTables:
     sig_annih: np.ndarray  # (2, NT) two-photon annihilation in flight [1/mm] (row 0, e-: zero)
     brem_q: np.ndarray  # (2, NT, NC) x = ln(k/kcut)/ln(T/kcut) at CDF nodes
     delta_q: np.ndarray  # (2, NT, NC) x = ln(w/tcut)/ln(wmax/tcut) at CDF nodes
-    lam1: np.ndarray  # (2, NT) first transport mean free path [mm] (hepsimkernels.emsc, Mott-corrected)
-    msc_k: np.ndarray  # (2, NT) screened-Rutherford prefactor n K Z / (beta^2 p^2) [1/mm] (emsc._parts)
+    lam1: np.ndarray  # (2, NT) first transport mean free path [mm] (hepsimkernels.emsc_mixed, Mott-corrected)
+    msc_k: np.ndarray  # (2, NT) screened-Rutherford prefactor n K Z / (beta^2 p^2) [1/mm] (emsc_mixed._parts)
     msc_s: np.ndarray  # (2, NT) screening s in u = 1 - cos theta
     msc_ue: np.ndarray  # (2, NT) largest u of scattering on atomic electrons (transfers above tcut are deltas)
     msc_env: np.ndarray  # (2, NT) upper bound of the Mott factor (1 for e+)
@@ -409,7 +409,7 @@ def _msc_stand_in(mat, z_, s_, k_, t_nodes, pos):
     over the elements), screening ln s = sum_i w_i ln s_i with w_i = k_i (Z_i + 1) (the first transport cross section
     at small screening), the Mott fit and envelope of round(Z) and the form-factor constant of the A^0.54 average
     weighted by nuclear rates. One element: its own values. Returns (k, s, Z, env)."""
-    from hepsimkernels import emsc
+    from hepsimkernels import emsc_mixed as emsc
 
     if len(z_) == 1:
         return k_[0], s_[0], float(z_[0]), emsc.mott_envelope(z_, t_nodes, pos)[0]
@@ -456,7 +456,8 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
     continuity factor at 1 GeV); "tsai": option B's own complete-screening Tsai cross section there (up to v0.0.19)."""
     if brem_high not in ("ebrem_rel", "tsai"):
         raise ValueError(f"brem_high must be 'ebrem_rel' or 'tsai', not {brem_high!r}")
-    from hepsimkernels import ebrem, eioni, emsc
+    from hepsimkernels import ebrem, eioni
+    from hepsimkernels import emsc_mixed as emsc
 
     mat = lar_material() if material is None else material
     from dunefastsim.transport import ndmaterials
@@ -538,7 +539,7 @@ def build_tables(tcut=0.22, kcut=0.1, t_min=0.05, t_max=1e5, nt=241, k_min=0.002
 
     lam1 = np.stack([1.0 / np.maximum(emsc.transport_xsec(mat, t_nodes, 2.0, tcut, positron=pos), 1e-300)
                      for pos in (False, True)])
-    # mixed multiple scattering (v0.0.7): screened-Rutherford pieces of hepsimkernels.emsc per species and energy
+    # mixed multiple scattering (v0.0.7): screened-Rutherford pieces of hepsimkernels.emsc_mixed per species and energy
     # (one element, or a compound's one-element stand-in), so the device can split soft and hard collisions at any u_c
     msc_k, msc_s, msc_ue, msc_env = (np.zeros((2, nt)) for _ in range(4))
     for ip, pos in enumerate((False, True)):

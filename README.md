@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.21)
+## Status (v0.0.22)
 
 | Piece | State |
 |---|---|
@@ -437,6 +437,15 @@ tables for the eight ND module materials and a set of fixed-seed showers came ou
 float32 and float64. The next merge on hep-simkernels main (#64) replaces `emsc`'s mixed multiple scattering with EM
 option 4's Goudsmit-Saunderson model; option B would have to be ported to it and revalidated, so the pin stops
 before it.
+
+### hep-simkernels at main with emsc_mixed (v0.0.22)
+
+The `[transport]` extra pins hep-simkernels at `5b8dd97` (was `d271c20`): its main of 2026-12-25 plus `emsc_mixed`
+(hep-simkernels #82). On main, `emsc` is EM option 4's Goudsmit-Saunderson and WentzelVI multiple scattering; the
+mixed model option B samples (a class II scheme on the screened-Rutherford cross section with the Mott factor) is now
+`emsc_mixed`, the same functions and values as `emsc` had at `d271c20`, and option B imports it. Option B's physics
+does not change: its tables for the eight ND module materials and a set of fixed-seed showers are bitwise equal on
+both pins, in float32 and float64.
 
 ### Known issue: two ND-LAr layouts
 
