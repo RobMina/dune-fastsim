@@ -203,6 +203,7 @@ def summarize(pos, de, vertex, direction, dx_mm=None, tracks=None):
         "t_hist": np.histogram(t_mm / X0_MM, T_EDGES, weights=de)[0],
         "r_hist": np.histogram(r_mm / RM_PDG_MM, R_EDGES, weights=de)[0],
         "t_mean": float(np.sum(de * t_mm) / e / X0_MM) if e > 0 else np.nan,
+        "r_mean": float(np.sum(de * r_mm) / e / RM_PDG_MM) if e > 0 else np.nan,
         "dedx_hist": (np.histogram(np.log10(np.maximum(10.0 * de / np.maximum(dx_mm, 1e-9), 1e-3)), LOG_DEDX_EDGES,
                                    weights=de)[0] if dx_mm is not None else np.zeros(len(LOG_DEDX_EDGES) - 1)),
         "seg": _seg_hists(tracks[0], tracks[1], de, dx_mm, tracks[2], tracks[3]) if tracks is not None else None,
@@ -414,11 +415,14 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
               "option_A_dedx_MeV_cm": pm.DEDX_MIP_MEV_CM,
               "t_edges_x0": T_EDGES.tolist(), "r_edges_rm": R_EDGES.tolist(), "bins": {}}
     # per event, for statistical errors on the pooled quantities (pooled mean depth = sum(edep_t) / sum(edep)) and for
-    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth sum [MeV X0]
+    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth and distance from the
+    # shower axis sums [MeV X0, MeV RM]
     report["per_event"] = {"ke_mev": np.asarray(ke, float).tolist()}
     for arm, rows in (("geant4", ref_rows), (f"option_{model}", a_rows)):
         report["per_event"][arm] = {"edep_mev": [float(r["edep"]) for r in rows],
                                     "edep_t_mev_x0": [float(r["edep"] * r["t_mean"]) if r["edep"] > 0 else 0.0
+                                                      for r in rows],
+                                    "edep_r_mev_rm": [float(r["edep"] * r["r_mean"]) if r["edep"] > 0 else 0.0
                                                       for r in rows]}
     edges = list(E_BINS_MEV)
     for lo_e, hi_e in [(edges[0], edges[-1])] + list(zip(edges[:-1], edges[1:])):
@@ -536,6 +540,8 @@ def main(argv=None) -> int:
     p.add_argument("--photoelectric-dir", default=None,
                    help="option B with --gdml: Livermore photoelectric data (default $G4LEDATA/epics2017/phot)")
     p.add_argument("--cell-cache", default=None, help="option B with --gdml: where the column's cell GDML is written")
+    p.add_argument("--no-grid", action="store_true",
+                   help="option B with --gdml: search the column's outer nest box by box (ndgeometry grid_mm=None)")
     a = p.parse_args(argv)
     with open(a.config) as fh:
         cfg = yaml.safe_load(fh)
@@ -546,12 +552,12 @@ def main(argv=None) -> int:
                           fluct_model=a.fluct, k_track=a.k_track, gam_slots=a.gam_slots)
     if a.gdml and a.model != "B":
         p.error("--gdml runs option B in the module columns: use it with --model B")
-    if (a.photoelectric_dir or a.cell_cache) and not a.gdml:
-        p.error("--photoelectric-dir and --cell-cache apply only with --gdml")
+    if (a.photoelectric_dir or a.cell_cache or a.no_grid) and not a.gdml:
+        p.error("--photoelectric-dir, --cell-cache and --no-grid apply only with --gdml")
     b_tab, b_geo = None, None
     if a.model == "B" and a.gdml:
         from dunefastsim.transport import ndgeometry as ng
-        b_geo = ng.build(a.gdml, cache_dir=a.cell_cache)
+        b_geo = ng.build(a.gdml, cache_dir=a.cell_cache, grid_mm=None if a.no_grid else ng.GRID_MM)
         b_tab = ng.tables(b_geo, photoelectric=ng.photoelectric_barn(a.photoelectric_dir), tcut=a.tcut, kcut=a.kcut,
                           brem_high=a.brem_high)
     elif a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
