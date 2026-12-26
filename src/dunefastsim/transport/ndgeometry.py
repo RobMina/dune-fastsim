@@ -11,8 +11,11 @@ Every volume of the column is kept, the 4000 pixel ASICs and 480 SiPM silicon pi
 (``ARRAYS``: the pixel planes on each anode, the ASICs on each pixel plane, the SiPM masks in each ArCLight and the two
 SiPMs in each mask) are box lattices in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one
 element of each array, not for all of them, with the same volumes and labels as the column read flat. Steps in an
-array's lattice box also stop at its cell faces. Everything outside the columns (the gratings above them, the cryostat,
-the hall) is outside the geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
+array's lattice box also stop at its cell faces. On the device the rest of the column (about 600 boxes) is searched
+through a uniform grid of candidate lists (``csg_jax.GridNestedNavigator``, ``GRID_MM`` cells): a lane tests the
+boxes listed for its grid cell, and its steps also stop at the grid cell's faces. Everything outside the columns (the
+gratings above them, the cryostat, the hall) is outside the geometry: a particle that leaves the columns is gone
+(``Deposits.escaped_mev``).
 
 The GDML gives lengths in cm, placements by reference and materials without MEE: the cell is rewritten in mm with
 inline placements (``hepsimkernels.gdml.in_mm``), and hepsimkernels.csg gives the materials Geant4's I.
@@ -37,6 +40,7 @@ import numpy as np
 COLUMN = "volArgonColumn"
 ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM_Mask", "volSiPM")  # regular arrays of identical daughters
 WORLD = "dunefastsim_cell"
+GRID_MM = 200.0  # grid cell of the column's outer nest on the device (GridNestedNavigator); None: every box per lane
 SMAX_MM = 10000.0  # longest distance asked of the navigator (a step never leaves its cell, at most ~3.5 m across)
 BARN_MM2 = 1e-22
 
@@ -201,12 +205,13 @@ def _nested(cell_path):
     return csg.NestedNavigator.from_gdml(str(cell_path), (WORLD,))
 
 
-def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_mm=None) -> Geometry:
+def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_mm=None,
+          grid_mm=GRID_MM) -> Geometry:
     """The columns of ``gdml_path`` as a Geometry: on the device (jax.numpy, traceable) or, device=False, on the host
     (NumPy, for checks). Every name in ``arrays`` must be in the column (a typo would fall back to the costlier flat
     navigation). The cell GDML is kept in ``cache_dir`` (default: none kept), named by a hash of the input's bytes,
     the column, dunefastsim's version and hep-simkernels' GDML rewriter, and written atomically (a parallel job or a
-    crash never leaves a partial file under that name)."""
+    crash never leaves a partial file under that name). grid_mm: see ``from_cell``."""
     import os
     import tempfile
 
@@ -232,17 +237,21 @@ def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_
                 os.replace(part, cell)
             finally:
                 part.unlink(missing_ok=True)
-        geo = from_cell(cell, origin, pitch, shape, device, arrays)
+        geo = from_cell(cell, origin, pitch, shape, device, arrays, grid_mm)
     missing = [a for a in arrays if a not in geo.arrays]
     if missing:
         raise ValueError(f"{gdml_path}: no {missing} in {COLUMN} (arrays to build as lattices)")
     return geo
 
 
-def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAYS) -> Geometry:
+def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAYS, grid_mm=GRID_MM) -> Geometry:
     """A Geometry from a cell GDML (``cell_gdml``'s output, world WORLD) repeated on a lattice: cell (i, j, k)
     centred at origin + (i, j, k) * pitch (mm, detector frame), shape cells per axis. The names in ``arrays`` that the
-    column has are built as lattices in their mothers (hepsimkernels.lattice.nested_arrays; its rules, or ValueError)."""
+    column has are built as lattices in their mothers (hepsimkernels.lattice.nested_arrays; its rules, or ValueError).
+    On the device, with grid_mm (mm, scalar or per axis), the nest without the arrays is searched through a uniform
+    grid of that cell over the column (hepsimkernels.csg_jax.GridNestedNavigator: the same labels, steps also stop at
+    its cell faces; every volume of that nest must be a box, else ValueError); grid_mm=None tests every volume per lane.
+    The host (device=False) has no grid."""
     from hepsimkernels.lattice import BoxLattice, nested_arrays
 
     from dunefastsim.transport import ndmaterials as nm
@@ -256,7 +265,13 @@ def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAY
     if device:
         import jax.numpy as jnp
 
-        lat = BoxLattice(nested_arrays(nav, have, xp=jnp), origin, pitch, shape, xp=jnp)
+        inner = nested_arrays(nav, have, xp=jnp)
+        if grid_mm is not None:
+            from hepsimkernels.csg_jax import GridNestedNavigator
+
+            # margin 1 mm: exact for pushes up to 1/8 mm (float32's 16 ulps reach that at 7e4 mm from the origin)
+            inner.outer = GridNestedNavigator(inner.outer, grid_mm, margin=1.0)
+        lat = BoxLattice(inner, origin, pitch, shape, xp=jnp)
     else:
         lat = BoxLattice(nested_arrays(nav, have), origin, pitch, shape)
     return Geometry(lat, names, tuple(nav.labels), arrays=have)

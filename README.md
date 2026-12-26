@@ -466,9 +466,14 @@ Every volume of a column is kept, its 4000 pixel ASICs and 480 SiPM silicon piec
 planes on each anode, ASICs on each pixel plane, SiPM masks in each ArCLight, the two SiPMs in each mask:
 `ndgeometry.ARRAYS`) are box lattices in their mothers (hep-simkernels' `lattice.nested_arrays`), so a particle pays for
 one element of each array, not for all 4480. The volumes and labels are those of the column read flat; steps in an
-array's lattice box also stop at its cell faces. The cell is rewritten in mm with inline placements (`gdml.in_mm`), and
-the GDML's materials, which have no MEE, get Geant4's I. Left out: everything outside the columns (gratings, cryostat,
-hall); a particle that leaves the columns is gone. Without a geometry, option B runs as in v0.0.22.
+array's lattice box also stop at its cell faces. On the device the rest of the column, about 600 boxes, is searched
+through a uniform grid of 200 mm cells (hep-simkernels' `csg_jax.GridNestedNavigator`, `ndgeometry.GRID_MM`;
+`grid_mm=None` turns it off): a particle tests the boxes listed for its grid cell (at most about 35, 14 on average), not
+all of them, with the same labels, and its steps also stop at the grid cell's faces. The `[transport]` extra pins
+hep-simkernels at `02d8143`, the head of hep-simkernels #86 (main of 2026-12-25 plus the grid), until that merges. The
+cell is rewritten in mm with inline placements (`gdml.in_mm`), and the GDML's materials, which have no MEE, get Geant4's
+I. Left out: everything outside the columns (gratings, cryostat, hall); a particle that leaves the columns is gone.
+Without a geometry, option B runs as in v0.0.22.
 
 ### Known issue: two ND-LAr layouts
 

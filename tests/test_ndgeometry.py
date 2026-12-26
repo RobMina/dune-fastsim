@@ -132,6 +132,40 @@ def test_cell_keeps_every_volume_and_the_chips_are_an_array(cell, host, device, 
     np.testing.assert_array_equal(lab, ng._nested(cell).locate(local))
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_grid_gives_the_same_path_per_volume(cell, device, dtype):
+    """Lines walked through both columns with the outer nest searched through the grid (the default) and box by box
+    (grid_mm=None): the same path length per cell and label (the grid only splits steps), no lane stalls."""
+    plain = ng.from_cell(cell, ORIGIN, PITCH, SHAPE, device=True, grid_mm=None)
+    assert type(device.lattice.nav.outer).__name__ == "GridNestedNavigator"
+    rng = np.random.default_rng(5)
+    n = 256
+    x0 = rng.uniform([-1000.0, -500.0, -500.0], [1000.0, 500.0, 500.0], (n, 3))
+    x0[: n // 4] = [[297.0, y, z] for y, z in ASIC_YZ] * (n // 16) + np.array([-500.0, 0.0, 0.0])  # on the chips
+    u = rng.normal(size=(n, 3))
+    u[n // 8: n // 4] = [1.0, 0.0, 0.0]  # straight through the board and the chips
+    u = (u / np.linalg.norm(u, axis=1, keepdims=True)).astype(dtype)
+    nl = 2 * len(device.labels) + 1
+    out = {}
+    for name, geo in (("grid", device), ("plain", plain)):
+        step = jax.jit(lambda a, b, s, geo=geo: geo.lattice.next_boundary(a, b, s))
+        x, left = x0.astype(dtype), np.full(n, 2500.0, dtype)
+        acc = np.zeros((n, nl))
+        for it in range(2000):
+            if not np.any(left > 0):
+                break
+            c, lab, d = (np.asarray(a) for a in step(x, u, np.maximum(left, 0).astype(dtype)))
+            d = np.where(left > 0, d, 0)
+            np.add.at(acc, (np.arange(n), np.where(c >= 0, c * len(device.labels) + lab, nl - 1)), d.astype(float))
+            x = (x + u * d[:, None]).astype(dtype)
+            left = (left - d).astype(dtype)
+        assert not np.any(left > 0), (name, it)
+        out[name] = acc
+    assert np.count_nonzero(out["plain"][:, :-1].sum(axis=0)) >= 6
+    tol = dict(rtol=1e-9, atol=1e-6) if dtype == np.float64 else dict(rtol=1e-3, atol=0.5)
+    np.testing.assert_allclose(out["grid"], out["plain"], **tol)
+
+
 def test_next_boundary_stops_at_the_board_and_at_a_chip(host):
     """From the first column's centre along +x the argon ends at the board's face 298 mm away (beside the chips) or
     at a chip's face 296 mm away; the step from there enters the chip."""
