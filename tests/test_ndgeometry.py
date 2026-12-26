@@ -276,7 +276,7 @@ def test_one_material_geometry(tmp_path, dtype):
     """A column of liquid argon only: tables of one material, showers that stay and conserve energy."""
     path = ng.cell_gdml(_gdml(tmp_path / "w.gdml", column=COLUMN[:1]), tmp_path / "cell.gdml")
     geo = ng.from_cell(path, ORIGIN, PITCH, SHAPE, device=True)
-    assert geo.material_names == ("LAr",)
+    assert geo.material_names == ("LAr",) and type(geo.lattice.nav).__name__ == "GridNestedNavigator"
     tb = cs.device_tables(ng.tables(geo, photoelectric=toy_photoelectric, **SMALL), dtype)
     e, v, d = np.array([100.0]), np.array([[-500.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 1.0]])
     out = cs.make_showers_fn(tb, cs.Config(n_cap=1024, m_cap=1 << 16), geometry=geo)(

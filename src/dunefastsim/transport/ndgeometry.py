@@ -269,8 +269,12 @@ def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAY
         if grid_mm is not None:
             from hepsimkernels.csg_jax import GridNestedNavigator
 
-            # margin 1 mm: exact for pushes up to 1/8 mm (float32's 16 ulps reach that at 7e4 mm from the origin)
-            inner.outer = GridNestedNavigator(inner.outer, grid_mm, margin=1.0)
+            # margin 1 mm: exact for pushes up to 1/8 mm (float32's 16 ulps reach that at 7e4 mm from the origin).
+            # Without arrays nested_arrays gives the plain nest, which the grid then wraps whole.
+            if hasattr(inner, "outer"):
+                inner.outer = GridNestedNavigator(inner.outer, grid_mm, margin=1.0)
+            else:
+                inner = GridNestedNavigator(inner, grid_mm, margin=1.0)
         lat = BoxLattice(inner, origin, pitch, shape, xp=jnp)
     else:
         lat = BoxLattice(nested_arrays(nav, have), origin, pitch, shape)
