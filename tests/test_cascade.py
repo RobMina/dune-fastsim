@@ -252,9 +252,9 @@ def test_low_energy_photon_is_absorbed_with_its_energy(host):
 
 
 def _emsc_mixed_reference(T, s, n, positron, seed=3):
-    """hepsimkernels.emsc's own mixed scheme (NumPy): soft deflection with u_c from C1 lambda_1, then a Poisson number
+    """hepsimkernels.emsc_mixed's mixed scheme (NumPy): soft deflection with u_c from C1 lambda_1, then a Poisson number
     of hard trials (sample_hard: Mott factor and nuclear form factor)."""
-    from hepsimkernels import emsc
+    from hepsimkernels import emsc_mixed as emsc
 
     mat = em.lar_material()
     rng = np.random.default_rng(seed)
@@ -272,7 +272,7 @@ def _emsc_mixed_reference(T, s, n, positron, seed=3):
 
 @pytest.mark.parametrize("T,s", [(1.0, 0.4), (10.0, 5.0), (1000.0, 10.0)])
 def test_mixed_msc_matches_emsc_and_highland_core(host, T, s):
-    """Mixed scattering over one step against hepsimkernels.emsc's mixed sampler (median and 90 % angles; the mean
+    """Mixed scattering over one step against hepsimkernels.emsc_mixed's sampler (median and 90 % angles; the mean
     of this heavy-tailed angle is dominated by rare hard collisions) and against Highland's Gaussian core (median
     near the Rayleigh median 1.177 theta0; the matched-mean Wentzel draw of v0.0.6 put it several times lower)."""
     tb = cs.device_tables(host)

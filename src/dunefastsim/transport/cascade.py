@@ -13,9 +13,9 @@ Physics per step (tables from ``emphysics``; production cuts tcut for deltas and
   reference; ``fluct_model="urban"`` keeps the two-level G4UrbanFluctuation of hepsimkernels used up to v0.0.4),
   deposited at the step midpoint, with the step chord's direction.
   Multiple scattering (B1): the deflection over the step has <1 - cos> = 1 - exp(-s / lambda_1), lambda_1 the
-  Mott-corrected first transport mean free path of ``hepsimkernels.emsc``, drawn from a Wentzel (screened-Rutherford)
-  distribution with that mean, so the single-scattering tail is kept; the step chord follows the mean of the initial
-  and final directions (lateral displacement and path-length correction to first order).
+  Mott-corrected first transport mean free path of ``hepsimkernels.emsc_mixed``, drawn from a Wentzel
+  (screened-Rutherford) distribution with that mean, so the single-scattering tail is kept; the step chord follows the
+  mean of the initial and final directions (lateral displacement and path-length correction to first order).
   Discrete interactions at the post-step energy: bremsstrahlung above kcut (photon angle from Geant4's modified
   Tsai distribution, B1) or a delta ray above tcut (two-body kinematics). Below the tracking cut ``t_track`` the remaining kinetic energy is
   deposited; a positron then annihilates at rest into two 511 keV photons, back to back, isotropic.
@@ -98,7 +98,7 @@ def device_tables(h, dtype=jnp.float64) -> Tables:
     geometry's material indices use): then every per-material field gets a leading material axis, the energy grids
     and the Wentzel table stay shared (they must be equal: same nt, nk, t_min, t_max, k_min), the fluctuation constants
     are stacked per field and the GamTable holds every material. A list of one material gives the one-material tables,
-    so option B without a geometry runs the same program as before (v0.0.22)."""
+    so option B without a geometry runs the same program as before (v0.0.23)."""
     if isinstance(h, (list, tuple)):
         if len(h) == 1:
             return device_tables(h[0], dtype)
@@ -228,7 +228,7 @@ class Config(NamedTuple):
     fluctuate: bool = True  # loss fluctuations (B1)
     fluct_model: str = "universal"  # "universal" (G4UniversalFluctuation, EM option 0) or "urban" (options 3/4)
     msc: str = "mixed"  # "mixed" (v0.0.7), "wentzel" (B1), "highland" (B0), "gauss" (diagnostic)
-    msc_c1: float = 0.05  # mixed: hard collisions every msc_c1 * lambda_1 (hepsimkernels.emsc.C1) ...
+    msc_c1: float = 0.05  # mixed: hard collisions every msc_c1 * lambda_1 (hepsimkernels.emsc_mixed.C1) ...
     msc_mu_max: float = 2.0  # ... but at most msc_mu_max of them expected per step ...
     msc_k_hard: int = 6  # ... and at most msc_k_hard sampled (P(more) < 0.5 % at mu = 2)
     pnuc: bool = True  # photonuclear absorption (v0.0.10): the photon ends; part of its energy is deposited ...
@@ -350,7 +350,7 @@ def _msc_uniforms(cfg) -> int:
 
 
 def _msc_mixed(tb, cfg, pos, Tm, s, d, um, mi=None):
-    """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc scheme).
+    """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc_mixed scheme).
 
     Collisions with u = 1 - cos(theta) below a boundary u_c are soft: summed into one deflection, u exponential with
     mean 1 - exp(-s Sigma_1,soft) (a two-dimensional Gaussian in angle at small angles). Collisions above u_c are hard:
@@ -527,7 +527,7 @@ def _step(tb: Tables, cfg: Config, st: State, geo=None) -> State:
     kind, T, x, d = st.kind, st.T, st.x, st.d
     mi = None  # each lane's material (tables of several materials)
     if geo is not None:
-        # v0.0.22: the volume each lane is in and how far it can go before a boundary; a lane outside the geometry, or
+        # v0.0.23: the volume each lane is in and how far it can go before a boundary; a lane outside the geometry, or
         # in a volume without material, leaves (its energy is escaped_mev)
         cell, lab, dist = geo.next_boundary(x, d)
         mat = geo.material(lab)
@@ -849,7 +849,7 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     "urban" fluctuation model still draws from ``key`` per step. The uint64 keys need ``jax_enable_x64``; the floats
     stay in the tables' dtype.
 
-    geometry (v0.0.22): an ``ndgeometry.Geometry`` whose material indices are the tables' materials (device_tables of
+    geometry (v0.0.23): an ``ndgeometry.Geometry`` whose material indices are the tables' materials (device_tables of
     a list in ``Geometry.material_names`` order). Each step then ends at the next volume boundary, lanes take their
     volume's material, deposits carry ``vol``, and energy leaving the geometry is ``escaped_mev`` (B,). None: an
     infinite medium of the tables' (first) material, as before."""

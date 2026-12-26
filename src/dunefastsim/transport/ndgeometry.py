@@ -1,4 +1,4 @@
-"""ND-LAr's module columns as option B's geometry (v0.0.22): hep-simkernels' exact nested navigator on a box lattice.
+"""ND-LAr's module columns as option B's geometry (v0.0.23): hep-simkernels' exact nested navigator on a box lattice.
 
 DUNE's hall GDML places 35 identical module columns (``volArgonColumn``, 100 x 314.524 x 100 cm of liquid argon with
 the field cage, pixel planes and light detectors inside) on a 7 x 1 x 5 grid in ``volArgonCubeDetector75``. Option B

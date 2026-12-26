@@ -172,7 +172,7 @@ def test_tables_finite_and_ordered(tables):
 def test_stand_in_transport_cross_section(tables):
     """The compound's one-element scattering keeps the elements' first transport cross section (all angles, nuclei
     and electrons) to 3 %: sum_i k_i [Z_i g(2 / s_i) + g(u_e / s_i)] against k [Z g(2 / s) + g(u_e / s)]."""
-    from hepsimkernels import emsc
+    from hepsimkernels import emsc_mixed as emsc
 
     for n in ("G10", "PSA", "SSteel304"):
         h = tables[n]

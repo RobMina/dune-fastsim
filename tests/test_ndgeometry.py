@@ -1,4 +1,4 @@
-"""Option B in a geometry (v0.0.22): transport.ndgeometry on a synthetic column GDML (also written in cm with
+"""Option B in a geometry (v0.0.23): transport.ndgeometry on a synthetic column GDML (also written in cm with
 placements by reference, as DUNE's is), tables of several materials and of one, and showers stepping across volume
 boundaries, in float32 and float64. DUNE's hall GDML is not redistributed: it is not read here (README, "Option B in
 the module columns")."""

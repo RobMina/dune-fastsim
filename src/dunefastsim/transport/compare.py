@@ -287,7 +287,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
     Option B runs ``b_batch`` showers per call (B2; padded with zero-energy primaries so one compile serves all
     calls), at most ``b_budget_mev`` of primary energy per call so the deposit buffer holds them; ``b_batch=1`` is
     one shower per call as in B0 / B1. ``b_edepsim_merge``: also report option B's fixed-length dE/dx after
-    edep-sim's step merging (``edepsim_segments``), as the reference's segments are. ``b_geometry`` (v0.0.22): an
+    edep-sim's step merging (``edepsim_segments``), as the reference's segments are. ``b_geometry`` (v0.0.23): an
     ``ndgeometry.Geometry``; option B then runs in the module columns with ``b_tables`` a list in its material order,
     and its deposits are selected by volume (volTPCActive) instead of by the config's boxes."""
     import jax
@@ -532,7 +532,7 @@ def main(argv=None) -> int:
     p.add_argument("--gam-slots", type=int, default=1024,
                    help="option B: Compton / conversion final states on their own lanes, this many at a time (0: all lanes)")
     p.add_argument("--gdml", default=None,
-                   help="option B: run in the module columns of this hall GDML (ndgeometry; v0.0.22), not in infinite argon")
+                   help="option B: run in the module columns of this hall GDML (ndgeometry; v0.0.23), not in infinite argon")
     p.add_argument("--photoelectric-dir", default=None,
                    help="option B with --gdml: Livermore photoelectric data (default $G4LEDATA/epics2017/phot)")
     p.add_argument("--cell-cache", default=None, help="option B with --gdml: where the column's cell GDML is written")
