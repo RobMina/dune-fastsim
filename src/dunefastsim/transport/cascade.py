@@ -13,9 +13,9 @@ Physics per step (tables from ``emphysics``; production cuts tcut for deltas and
   reference; ``fluct_model="urban"`` keeps the two-level G4UrbanFluctuation of hepsimkernels used up to v0.0.4),
   deposited at the step midpoint, with the step chord's direction.
   Multiple scattering (B1): the deflection over the step has <1 - cos> = 1 - exp(-s / lambda_1), lambda_1 the
-  Mott-corrected first transport mean free path of ``hepsimkernels.emsc``, drawn from a Wentzel (screened-Rutherford)
-  distribution with that mean, so the single-scattering tail is kept; the step chord follows the mean of the initial
-  and final directions (lateral displacement and path-length correction to first order).
+  Mott-corrected first transport mean free path of ``hepsimkernels.emsc_mixed``, drawn from a Wentzel
+  (screened-Rutherford) distribution with that mean, so the single-scattering tail is kept; the step chord follows the
+  mean of the initial and final directions (lateral displacement and path-length correction to first order).
   Discrete interactions at the post-step energy: bremsstrahlung above kcut (photon angle from Geant4's modified
   Tsai distribution, B1) or a delta ray above tcut (two-body kinematics). Below the tracking cut ``t_track`` the remaining kinetic energy is
   deposited; a positron then annihilates at rest into two 511 keV photons, back to back, isotropic.
@@ -171,7 +171,7 @@ class Config(NamedTuple):
     fluctuate: bool = True  # loss fluctuations (B1)
     fluct_model: str = "universal"  # "universal" (G4UniversalFluctuation, EM option 0) or "urban" (options 3/4)
     msc: str = "mixed"  # "mixed" (v0.0.7), "wentzel" (B1), "highland" (B0), "gauss" (diagnostic)
-    msc_c1: float = 0.05  # mixed: hard collisions every msc_c1 * lambda_1 (hepsimkernels.emsc.C1) ...
+    msc_c1: float = 0.05  # mixed: hard collisions every msc_c1 * lambda_1 (hepsimkernels.emsc_mixed.C1) ...
     msc_mu_max: float = 2.0  # ... but at most msc_mu_max of them expected per step ...
     msc_k_hard: int = 6  # ... and at most msc_k_hard sampled (P(more) < 0.5 % at mu = 2)
     pnuc: bool = True  # photonuclear absorption (v0.0.10): the photon ends; part of its energy is deposited ...
@@ -265,7 +265,7 @@ def _msc_uniforms(cfg) -> int:
 
 
 def _msc_mixed(tb, cfg, pos, Tm, s, d, um):
-    """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc scheme).
+    """Mixed (class II) multiple scattering over a step of length s at mean energy Tm (hepsimkernels.emsc_mixed scheme).
 
     Collisions with u = 1 - cos(theta) below a boundary u_c are soft: summed into one deflection, u exponential with
     mean 1 - exp(-s Sigma_1,soft) (a two-dimensional Gaussian in angle at small angles). Collisions above u_c are hard:

@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.21)
+## Status (v0.0.22)
 
 | Piece | State |
 |---|---|
@@ -90,11 +90,11 @@ containment 1 point high at every energy); 2 mm steps do no better at the wall.
 **Multiple scattering (v0.0.7).** Up to v0.0.6 each step drew one screened-Rutherford (Wentzel) deflection with its
 mean matched to the transport mean free path: right tail, but in the many-collision regime a typical angle several
 times below the Gaussian core, so showers came out 1-1.5 points too contained within 1 Moliere radius (outside the
-0.3-point spread between Geant4's EM options 0, 3 and 4). Option B now uses the mixed scheme of hepsimkernels.emsc:
-collisions below a boundary angle summed into one Gaussian-like deflection, plus a Poisson number of hard
-screened-Rutherford collisions above it (Mott factor, nuclear form factor above 100 MeV), at most 2 expected and 6
-sampled per step. Per-step angles agree with hepsimkernels' own sampler within 6 % (median) and 10 % (90 %) from 1 MeV
-to 1 GeV; containment within 1 Moliere radius went from 1-1.2 points high to within 0.5 points.
+0.3-point spread between Geant4's EM options 0, 3 and 4). Option B now uses the mixed scheme of hepsimkernels.emsc
+(emsc_mixed from v0.0.22): collisions below a boundary angle summed into one Gaussian-like deflection, plus a Poisson
+number of hard screened-Rutherford collisions above it (Mott factor, nuclear form factor above 100 MeV), at most 2
+expected and 6 sampled per step. Per-step angles agree with hepsimkernels' own sampler within 6 % (median) and 10 %
+(90 %) from 1 MeV to 1 GeV; containment within 1 Moliere radius went from 1-1.2 points high to within 0.5 points.
 
 **Positron annihilation in flight (v0.0.8).** Positrons now also annihilate on atomic electrons before stopping
 (Heitler cross section, two photons isotropic in the centre-of-mass frame: Geant4's G4eeToTwoGammaModel, from
@@ -437,6 +437,16 @@ tables for the eight ND module materials and a set of fixed-seed showers came ou
 float32 and float64. The next merge on hep-simkernels main (#64) replaces `emsc`'s mixed multiple scattering with EM
 option 4's Goudsmit-Saunderson model; option B would have to be ported to it and revalidated, so the pin stops
 before it.
+
+### hep-simkernels at main with emsc_mixed (v0.0.22)
+
+The `[transport]` extra pins hep-simkernels at `ae36d93` (was `d271c20`): its main of 2026-12-25, which adds
+`emsc_mixed` (hep-simkernels #82). On main, `emsc` is EM option 4's Goudsmit-Saunderson and WentzelVI multiple
+scattering; the mixed model option B samples (a class II scheme on the screened-Rutherford cross section with the Mott
+factor) is now `emsc_mixed`, the same functions and values as `emsc` had at `d271c20`, and option B imports it. Option
+B's physics does not change: its tables for the eight ND module materials and eight fixed-seed electron showers (20
+MeV to 5 GeV) came out bitwise equal on both pins, in float32 and float64 (351 and 79 arrays, about 49,000 deposits
+each; checked at #82's head 5b8dd97, whose modules option B uses are the same at ae36d93).
 
 ### Known issue: two ND-LAr layouts
 
