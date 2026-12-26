@@ -47,6 +47,11 @@ PRIMARY_MM = 50.0  # primary electron: first 5 cm of track
 SEG_EDGES = np.linspace(0.0, 10.0, 201)  # MeV/cm, fixed-length dE/dx histograms (overflow in the last bin)
 
 
+
+def _pad_dirs(d, pad):
+    """Directions padded with pad unit vectors (0, 0, 1) for the batch's empty slots (their energy is 0 or ignored)."""
+    return np.concatenate([d, np.tile([0.0, 0.0, 1.0], (pad, 1)).astype(d.dtype)]) if pad else d
+
 def fixed_length_dedx(tid, t, de, dx, length_mm, first_mm=None, track=None):
     """dE/dx (MeV/cm) of every full segment of length ``length_mm`` along each track.
 
@@ -198,6 +203,7 @@ def summarize(pos, de, vertex, direction, dx_mm=None, tracks=None):
         "t_hist": np.histogram(t_mm / X0_MM, T_EDGES, weights=de)[0],
         "r_hist": np.histogram(r_mm / RM_PDG_MM, R_EDGES, weights=de)[0],
         "t_mean": float(np.sum(de * t_mm) / e / X0_MM) if e > 0 else np.nan,
+        "r_mean": float(np.sum(de * r_mm) / e / RM_PDG_MM) if e > 0 else np.nan,
         "dedx_hist": (np.histogram(np.log10(np.maximum(10.0 * de / np.maximum(dx_mm, 1e-9), 1e-3)), LOG_DEDX_EDGES,
                                    weights=de)[0] if dx_mm is not None else np.zeros(len(LOG_DEDX_EDGES) - 1)),
         "seg": _seg_hists(tracks[0], tracks[1], de, dx_mm, tracks[2], tracks[3]) if tracks is not None else None,
@@ -276,13 +282,15 @@ def energy_batches(ke, budget_mev: float, b_max: int):
 
 def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed: int = 0, dtype: str = "float64",
         max_events: int | None = None, model: str = "A", b_config=None, b_tables=None, b_batch: int = 1,
-        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True, skip_events: int = 0) -> dict:
+        b_budget_mev: float = 20000.0, b_edepsim_merge: bool = True, skip_events: int = 0, b_geometry=None) -> dict:
     """Compare option A (``model="A"``) or option B (``"B"``) with the reference; return a JSON-able report.
 
     Option B runs ``b_batch`` showers per call (B2; padded with zero-energy primaries so one compile serves all
     calls), at most ``b_budget_mev`` of primary energy per call so the deposit buffer holds them; ``b_batch=1`` is
     one shower per call as in B0 / B1. ``b_edepsim_merge``: also report option B's fixed-length dE/dx after
-    edep-sim's step merging (``edepsim_segments``), as the reference's segments are."""
+    edep-sim's step merging (``edepsim_segments``), as the reference's segments are. ``b_geometry`` (v0.0.23): an
+    ``ndgeometry.Geometry``; option B then runs in the module columns with ``b_tables`` a list in its material order,
+    and its deposits are selected by volume (volTPCActive) instead of by the config's boxes."""
     import jax
     import jax.numpy as jnp
 
@@ -325,9 +333,15 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
         from dunefastsim.transport import emphysics as em
 
         host = b_tables if b_tables is not None else em.build_tables()
-        b_stats["tables_fingerprint"] = em.tables_fingerprint(host)
+        if b_geometry is not None:
+            b_stats["tables_fingerprint"] = {h.material: em.tables_fingerprint(h) for h in host}
+            b_stats["geometry_materials"] = list(b_geometry.material_names)
+            b_stats["escaped_mev"] = 0.0
+            active = b_geometry.label_ids("volTPCActive")
+        else:
+            b_stats["tables_fingerprint"] = em.tables_fingerprint(host)
         cfg = b_config if b_config is not None else cs.Config()
-        fb = cs.make_showers_fn(cs.device_tables(host, jdt), cfg)
+        fb = cs.make_showers_fn(cs.device_tables(host, jdt), cfg, geometry=b_geometry)
         groups = energy_batches(ke, b_budget_mev, b_batch)
         b_stats.update(calls=len(groups), batch=b_batch, budget_mev=b_budget_mev, n_cap=cfg.n_cap, m_cap=cfg.m_cap,
                        fill=cfg.fill, deposits_per_mev_max=0.0)
@@ -336,7 +350,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             pad = b_batch - len(idx)
             e = np.pad(ke[idx], (0, pad))
             v = np.pad(vtx[idx], ((0, pad), (0, 0)))
-            d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+            d = _pad_dirs(direc[idx], pad)
             t0 = time.perf_counter()
             # keyed streams: each primary's shower depends on its own content and the seed, not on its batch
             out = fb(jax.random.fold_in(key, g), e, v, d, cs.primary_keys(seed, e, v, d))
@@ -348,6 +362,8 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
                 t_run += dt_g
             b_stats["lost_mev"] += float(sum(ev["lost_mev"] for ev in evs))
             b_stats["nuclear_mev"] += float(sum(ev["nuclear_mev"] for ev in evs))
+            if b_geometry is not None:
+                b_stats["escaped_mev"] += float(sum(ev["escaped_mev"] for ev in evs))
             b_stats["peak_max"] = max(b_stats["peak_max"], info["peak"])
             b_stats["iters_max"] = max(b_stats["iters_max"], info["iters"])
             b_stats["deposits_max"] = max(b_stats["deposits_max"], info["deposits"])
@@ -355,7 +371,10 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
             for j, i_ev in enumerate(idx):
                 ev = evs[j]
                 pos = ev["positions_mm"].astype(np.float64)
-                m = inside(pos, lo, hi)
+                if b_geometry is None:
+                    m = inside(pos, lo, hi)
+                else:
+                    m = np.isin(b_geometry.decode_vol(ev["vol"])[1], active)
                 a_rows[i_ev] = summarize(pos[m], ev["de"][m].astype(np.float64), vtx[i_ev], direc[i_ev],
                                          ev["dx"][m].astype(np.float64),
                                          (ev["tid"][m], ev["t"][m].astype(np.float64), ev["pdg"][m], 0))
@@ -371,7 +390,7 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
         pad = batch - len(idx)
         e = np.pad(ke[idx], (0, pad), constant_values=100.0)
         v = np.pad(vtx[idx], ((0, pad), (0, 0)))
-        d = np.pad(direc[idx], ((0, pad), (0, 0)), constant_values=1.0)
+        d = _pad_dirs(direc[idx], pad)
         t0 = time.perf_counter()
         out = f(jax.random.fold_in(key, b), e, v, d)
         pos = np.asarray(out["positions_mm"], np.float64)
@@ -396,11 +415,14 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
               "option_A_dedx_MeV_cm": pm.DEDX_MIP_MEV_CM,
               "t_edges_x0": T_EDGES.tolist(), "r_edges_rm": R_EDGES.tolist(), "bins": {}}
     # per event, for statistical errors on the pooled quantities (pooled mean depth = sum(edep_t) / sum(edep)) and for
-    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth sum [MeV X0]
+    # pairing runs on the same events: primary energy, deposited energy, energy-weighted depth and distance from the
+    # shower axis sums [MeV X0, MeV RM]
     report["per_event"] = {"ke_mev": np.asarray(ke, float).tolist()}
     for arm, rows in (("geant4", ref_rows), (f"option_{model}", a_rows)):
         report["per_event"][arm] = {"edep_mev": [float(r["edep"]) for r in rows],
                                     "edep_t_mev_x0": [float(r["edep"] * r["t_mean"]) if r["edep"] > 0 else 0.0
+                                                      for r in rows],
+                                    "edep_r_mev_rm": [float(r["edep"] * r["r_mean"]) if r["edep"] > 0 else 0.0
                                                       for r in rows]}
     edges = list(E_BINS_MEV)
     for lo_e, hi_e in [(edges[0], edges[-1])] + list(zip(edges[:-1], edges[1:])):
@@ -513,6 +535,13 @@ def main(argv=None) -> int:
                    help="option B: bremsstrahlung above 1 GeV (tsai: Tsai's cross section, the v0.0.19 model)")
     p.add_argument("--gam-slots", type=int, default=1024,
                    help="option B: Compton / conversion final states on their own lanes, this many at a time (0: all lanes)")
+    p.add_argument("--gdml", default=None,
+                   help="option B: run in the module columns of this hall GDML (ndgeometry; v0.0.23), not in infinite argon")
+    p.add_argument("--photoelectric-dir", default=None,
+                   help="option B with --gdml: Livermore photoelectric data (default $G4LEDATA/epics2017/phot)")
+    p.add_argument("--cell-cache", default=None, help="option B with --gdml: where the column's cell GDML is written")
+    p.add_argument("--no-grid", action="store_true",
+                   help="option B with --gdml: search the column's outer nest box by box (ndgeometry grid_mm=None)")
     a = p.parse_args(argv)
     with open(a.config) as fh:
         cfg = yaml.safe_load(fh)
@@ -521,13 +550,23 @@ def main(argv=None) -> int:
         from dunefastsim.transport import cascade as cs
         b_cfg = cs.Config(n_cap=a.n_cap, m_cap=a.m_cap, fill=a.fill, s_max=a.s_max, fluctuate=not a.no_fluct,
                           fluct_model=a.fluct, k_track=a.k_track, gam_slots=a.gam_slots)
-    b_tab = None
-    if a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
+    if a.gdml and a.model != "B":
+        p.error("--gdml runs option B in the module columns: use it with --model B")
+    if (a.photoelectric_dir or a.cell_cache or a.no_grid) and not a.gdml:
+        p.error("--photoelectric-dir, --cell-cache and --no-grid apply only with --gdml")
+    b_tab, b_geo = None, None
+    if a.model == "B" and a.gdml:
+        from dunefastsim.transport import ndgeometry as ng
+        b_geo = ng.build(a.gdml, cache_dir=a.cell_cache, grid_mm=None if a.no_grid else ng.GRID_MM)
+        b_tab = ng.tables(b_geo, photoelectric=ng.photoelectric_barn(a.photoelectric_dir), tcut=a.tcut, kcut=a.kcut,
+                          brem_high=a.brem_high)
+    elif a.model == "B" and ((a.tcut, a.kcut) != (0.22, 0.1) or a.brem_high != "ebrem_rel"):
         from dunefastsim.transport import emphysics as em
         b_tab = em.build_tables(tcut=a.tcut, kcut=a.kcut, brem_high=a.brem_high)
     rep = run(a.ref, cfg, n_pairs=a.n_pairs, dtype=a.dtype, max_events=a.max_events, skip_events=a.skip_events, model=a.model, b_config=b_cfg,
               b_tables=b_tab,
-              b_batch=a.b_batch, b_budget_mev=1000.0 * a.b_budget_gev, b_edepsim_merge=not a.no_merge)
+              b_batch=a.b_batch, b_budget_mev=1000.0 * a.b_budget_gev, b_edepsim_merge=not a.no_merge,
+              b_geometry=b_geo)
     with open(a.out, "w") as fh:
         json.dump(rep, fh, indent=1)
     if a.png:

@@ -19,7 +19,7 @@ This package **depends on** those projects and vendors none of them. What it add
 Public material only: no collaboration-internal geometry, configuration or results. Site paths come from
 `site.env` (see `site.env.example`), never from the code.
 
-## Status (v0.0.22)
+## Status (v0.0.23)
 
 | Piece | State |
 |---|---|
@@ -447,6 +447,33 @@ factor) is now `emsc_mixed`, the same functions and values as `emsc` had at `d27
 B's physics does not change: its tables for the eight ND module materials and eight fixed-seed electron showers (20
 MeV to 5 GeV) came out bitwise equal on both pins, in float32 and float64 (351 and 79 arrays, about 49,000 deposits
 each; checked at #82's head 5b8dd97, whose modules option B uses are the same at ae36d93).
+
+### Option B in the module columns (v0.0.23)
+
+Option B can run in ND-LAr's module columns instead of infinite liquid argon (`transport.ndgeometry`, `showers(...,
+geometry=)`, `transport.compare --gdml`). One column of DUNE's hall GDML (`volArgonColumn`: the argon, G10 field cage
+and backplates, FR4 pixel boards, ArCLight light detectors) is read with hep-simkernels' exact nested navigator and
+repeated on a box lattice for the 35 columns, so a particle pays for one column's volumes. Each step ends at the next
+volume boundary: a charged step that reaches one has no discrete interaction and no lateral displacement there (nor does
+a step whose displaced chord would leave its volume: a second navigator query along the chord), and a photon's free path
+is cut at it and drawn again in the next material. Particles carry their volume's material: the tables gain a material
+axis (`device_tables` of a list), and the photoelectric effect of elements other than argon is
+hepsimkernels.photoelectric's (Livermore, EPICS2017). Argon keeps the 0.22 MeV delta cut; every other material takes its
+reference electron production cut; the bremsstrahlung photon cut (0.1 MeV) is the same in every material. Deposits carry
+their volume (`vol`), and energy leaving the columns is `escaped_mev`.
+
+Every volume of a column is kept, its 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays (pixel
+planes on each anode, ASICs on each pixel plane, SiPM masks in each ArCLight, the two SiPMs in each mask:
+`ndgeometry.ARRAYS`) are box lattices in their mothers (hep-simkernels' `lattice.nested_arrays`), so a particle pays for
+one element of each array, not for all 4480. The volumes and labels are those of the column read flat; steps in an
+array's lattice box also stop at its cell faces. On the device the rest of the column, about 600 boxes, is searched
+through a uniform grid of 200 mm cells (hep-simkernels' `csg_jax.GridNestedNavigator`, `ndgeometry.GRID_MM`;
+`grid_mm=None` turns it off): a particle tests the boxes listed for its grid cell (at most about 35, 14 on average), not
+all of them, with the same labels, and its steps also stop at the grid cell's faces. The `[transport]` extra pins
+hep-simkernels at `077efdc`, the merge of hep-simkernels #86 (the grid) on its main. The cell is rewritten in mm with
+inline placements (`gdml.in_mm`), and the GDML's materials, which have no MEE, get Geant4's I. Left out: everything
+outside the columns (gratings, cryostat, hall); a particle that leaves the columns is gone. Without a geometry, option B
+runs as in v0.0.22.
 
 ### Known issue: two ND-LAr layouts
 
