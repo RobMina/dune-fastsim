@@ -277,10 +277,14 @@ def test_one_material_geometry(tmp_path, dtype):
     path = ng.cell_gdml(_gdml(tmp_path / "w.gdml", column=COLUMN[:1]), tmp_path / "cell.gdml")
     geo = ng.from_cell(path, ORIGIN, PITCH, SHAPE, device=True)
     assert geo.material_names == ("LAr",) and type(geo.lattice.nav).__name__ == "GridNestedNavigator"
+    assert geo.uncut_mm == ng.GRID_MARGIN_MM - 1.0 and geo.lattice.nav.margin == ng.GRID_MARGIN_MM
     tb = cs.device_tables(ng.tables(geo, photoelectric=toy_photoelectric, **SMALL), dtype)
     e, v, d = np.array([100.0]), np.array([[-500.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 1.0]])
     out = cs.make_showers_fn(tb, cs.Config(n_cap=1024, m_cap=1 << 16), geometry=geo)(
         jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
+    with pytest.raises(ValueError, match="uncut step"):   # charged steps longer than the grid's margin: refused
+        cs.make_showers_fn(tb, cs.Config(n_cap=1024, m_cap=1 << 16, s_max=ng.GRID_MARGIN_MM), geometry=geo)(
+            jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
     (ev,), _ = cs.split_events(out, 1)
     total = ev["de"].astype(np.float64).sum() + ev["escaped_mev"] + ev["nuclear_mev"] + ev["lost_mev"]
     np.testing.assert_allclose(total, e[0], rtol=1e-6 if dtype == jnp.float64 else 2e-4)

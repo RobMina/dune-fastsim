@@ -855,6 +855,9 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     infinite medium of the tables' (first) material, as before."""
     if not jax.config.jax_enable_x64:
         raise RuntimeError("option B's keyed streams are uint64: enable jax_enable_x64 (float32 tables stay float32)")
+    if geometry is not None and cfg.s_max > getattr(geometry, "uncut_mm", float("inf")):
+        raise ValueError(f"s_max {cfg.s_max} mm is above the geometry's uncut step {geometry.uncut_mm} mm: charged "
+                         "steps would end on its navigation grid's faces (ndgeometry.GRID_MARGIN_MM)")
     dt = tb.dlnt.dtype
     n, m = cfg.n_cap, cfg.m_cap
     e = jnp.atleast_1d(jnp.asarray(energy_mev, dt))

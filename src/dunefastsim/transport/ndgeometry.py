@@ -12,10 +12,11 @@ Every volume of the column is kept, the 4000 pixel ASICs and 480 SiPM silicon pi
 SiPMs in each mask) are box lattices in their mothers (``hepsimkernels.lattice.nested_arrays``), so a lane pays for one
 element of each array, not for all of them, with the same volumes and labels as the column read flat. Steps in an
 array's lattice box also stop at its cell faces. On the device the rest of the column (about 600 boxes) is searched
-through a uniform grid of candidate lists (``csg_jax.GridNestedNavigator``, ``GRID_MM`` cells): a lane tests the
-boxes listed for its grid cell, and its steps also stop at the grid cell's faces. Everything outside the columns (the
-gratings above them, the cryostat, the hall) is outside the geometry: a particle that leaves the columns is gone
-(``Deposits.escaped_mev``).
+through a uniform grid of candidate lists (``csg_jax.GridNestedNavigator``, ``GRID_MM`` cells): a lane tests the boxes
+listed for its grid cell. The lists reach GRID_MARGIN_MM beyond each grid cell, so a step of up to ``Geometry.uncut_mm``
+never ends on a grid face (every charged step: cascade.Config.s_max is below it); only longer steps (photon free paths)
+also stop at the grid cell's faces. Everything outside the columns (the gratings above them, the cryostat, the hall) is
+outside the geometry: a particle that leaves the columns is gone (``Deposits.escaped_mev``).
 
 The GDML gives lengths in cm, placements by reference and materials without MEE: the cell is rewritten in mm with
 inline placements (``hepsimkernels.gdml.in_mm``), and hepsimkernels.csg gives the materials Geant4's I.
@@ -41,6 +42,7 @@ COLUMN = "volArgonColumn"
 ARRAYS = ("volPixelPlane", "volTPCAsic", "volSiPM_Mask", "volSiPM")  # regular arrays of identical daughters
 WORLD = "dunefastsim_cell"
 GRID_MM = 200.0  # grid cell of the column's outer nest on the device (GridNestedNavigator); None: every box per lane
+GRID_MARGIN_MM = 12.0  # the grid lists every box within this of a grid cell: steps up to GRID_MARGIN_MM - 1 are not cut
 SMAX_MM = 10000.0  # longest distance asked of the navigator (a step never leaves its cell, at most ~3.5 m across)
 BARN_MM2 = 1e-22
 
@@ -178,6 +180,7 @@ class Geometry:
     labels: tuple
     smax: float = SMAX_MM
     arrays: tuple = ()  # the ARRAYS names the column has, built as lattices
+    uncut_mm: float = float("inf")  # steps up to this long never end on a grid face (the grid's margin less 2 push)
 
     @property
     def n_labels(self) -> int:
@@ -249,9 +252,10 @@ def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAY
     centred at origin + (i, j, k) * pitch (mm, detector frame), shape cells per axis. The names in ``arrays`` that the
     column has are built as lattices in their mothers (hepsimkernels.lattice.nested_arrays; its rules, or ValueError).
     On the device, with grid_mm (mm, scalar or per axis), the nest without the arrays is searched through a uniform
-    grid of that cell over the column (hepsimkernels.csg_jax.GridNestedNavigator: the same labels, steps also stop at
-    its cell faces; every volume of that nest must be a box, else ValueError); grid_mm=None tests every volume per lane.
-    The host (device=False) has no grid."""
+    grid of that cell over the column (hepsimkernels.csg_jax.GridNestedNavigator, margin GRID_MARGIN_MM: the same
+    labels; steps longer than ``uncut_mm`` = GRID_MARGIN_MM - 1 also stop at its cell faces, 1 mm covering twice the
+    push of float32 positions up to 4e4 mm; every volume of that nest must be a box, else ValueError); grid_mm=None
+    tests every volume per lane. The host (device=False) has no grid."""
     from hepsimkernels.lattice import BoxLattice, nested_arrays
 
     from dunefastsim.transport import ndmaterials as nm
@@ -269,16 +273,16 @@ def from_cell(cell_path, origin, pitch, shape, device: bool = True, arrays=ARRAY
         if grid_mm is not None:
             from hepsimkernels.csg_jax import GridNestedNavigator
 
-            # margin 1 mm: exact for pushes up to 1/8 mm (float32's 16 ulps reach that at 7e4 mm from the origin).
             # Without arrays nested_arrays gives the plain nest, which the grid then wraps whole.
             if hasattr(inner, "outer"):
-                inner.outer = GridNestedNavigator(inner.outer, grid_mm, margin=1.0)
+                inner.outer = GridNestedNavigator(inner.outer, grid_mm, margin=GRID_MARGIN_MM)
             else:
-                inner = GridNestedNavigator(inner, grid_mm, margin=1.0)
+                inner = GridNestedNavigator(inner, grid_mm, margin=GRID_MARGIN_MM)
         lat = BoxLattice(inner, origin, pitch, shape, xp=jnp)
     else:
         lat = BoxLattice(nested_arrays(nav, have), origin, pitch, shape)
-    return Geometry(lat, names, tuple(nav.labels), arrays=have)
+    uncut = GRID_MARGIN_MM - 1.0 if (device and grid_mm is not None) else float("inf")
+    return Geometry(lat, names, tuple(nav.labels), arrays=have, uncut_mm=uncut)
 
 
 def tables(geometry: Geometry, photoelectric=None, **build_kw):
