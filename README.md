@@ -471,10 +471,10 @@ through a uniform grid of 200 mm cells (hep-simkernels' `csg_jax.GridNestedNavig
 `grid_mm=None` turns it off): a particle tests the boxes listed for its grid cell, not all of them, with the same labels. The lists reach 12 mm beyond each grid cell (`ndgeometry.GRID_MARGIN_MM`), so no step
 up to 11 mm (`Geometry.uncut_mm`; every charged step, `s_max` 10 mm) ends on a grid face; only longer photon free paths
 also stop there, and are drawn again (exponential). The cascade refuses an `s_max` above `uncut_mm`. The `[transport]`
-extra pins hep-simkernels at `19ae6a6`, its main with the grid's step reach (hep-simkernels #91) and next_boundary's
-rule that a face within push of a point, along the face's normal, counts as reached (#94: a grazing photon no longer
-crawls along a volume face it cannot resolve). The
-cell is rewritten in mm with inline placements (`gdml.in_mm`), and the GDML's materials, which have no MEE, get Geant4's
+extra pins hep-simkernels at `1516843`, its main with the grid's step reach (hep-simkernels #91), next_boundary's
+rule that a face within push of a point, along the face's normal, counts as reached (#94), and the box lattice's
+reach of at least push / 10 across a face (#95): a grazing particle no longer crawls along a volume or array face it
+cannot resolve. The cell is rewritten in mm with inline placements (`gdml.in_mm`), and the GDML's materials, which have no MEE, get Geant4's
 I. Left out: everything outside the columns (gratings, cryostat, hall); a particle that leaves the columns is gone.
 Without a geometry, option B runs as in v0.0.22.
 
