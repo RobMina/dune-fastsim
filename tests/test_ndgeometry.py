@@ -238,8 +238,11 @@ def test_showers_in_the_geometry_conserve_energy_and_stay_in_their_volumes(devic
     tb = cs.device_tables(host_tables, dtype)
     cfg = cs.Config(n_cap=2048, m_cap=1 << 17)
     e = np.array([200.0, 500.0, 300.0, 50.0, 30.0])
+    # detector frame (cell 0 centred at x -500): primary 1 crosses cell 1's board along x; primary 4 starts in cell 0
+    # at column-frame x 295, 1 mm beside the chips' -x faces (column x 296-298, detector -204 to -202), 15 mm before
+    # the first row of chips (y -55 to -45), and runs along y past them
     v = np.array([[-700.0, 0.0, 0.0], [300.0, 10.0, -20.0], [-500.0, 100.0, 50.0], [0.0, 0.0, 2000.0],
-                  [295.0, -150.0, 50.0]])
+                  [-205.0, -70.0, 50.0]])
     d = np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
     out = cs.make_showers_fn(tb, cfg, geometry=device)(jax.random.PRNGKey(0), e, v, d, cs.primary_keys(0, e, v, d))
     evs, info = cs.split_events(out, len(e))
@@ -259,6 +262,9 @@ def test_showers_in_the_geometry_conserve_energy_and_stay_in_their_volumes(devic
     _, lab0 = device.decode_vol(evs[0]["vol"])
     assert evs[0]["de"][np.isin(lab0, wall)].sum() > 0
     assert len(evs[3]["de"]) == 0 and evs[3]["escaped_mev"] == pytest.approx(e[3], rel=tol)
+    p4 = evs[4]["positions_mm"].astype(np.float64)        # primary 4 deposits beside the first row of chips
+    beside = (np.abs(p4[:, 0] + 204.0) < 6.0) & (p4[:, 1] > -56.0) & (p4[:, 1] < -44.0) & (np.abs(p4[:, 2] - 50) < 6)
+    assert beside.any(), "primary 4 never ran beside the chips"
 
 
 def test_cell_in_cm_with_references_is_the_mm_cell(tmp_path, host):
@@ -271,8 +277,8 @@ def test_cell_in_cm_with_references_is_the_mm_cell(tmp_path, host):
         np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.parametrize("dtype", DTYPES)
-def test_one_material_geometry(tmp_path, dtype):
+@pytest.mark.parametrize("dtype", DTYPES, ids=["float64", "float32"])
+def test_one_material_geometry(tmp_path, host_tables, dtype):
     """A column of liquid argon only: tables of one material, showers that stay and conserve energy."""
     path = ng.cell_gdml(_gdml(tmp_path / "w.gdml", column=COLUMN[:1]), tmp_path / "cell.gdml")
     geo = ng.from_cell(path, ORIGIN, PITCH, SHAPE, device=True)
@@ -284,6 +290,9 @@ def test_one_material_geometry(tmp_path, dtype):
         jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
     with pytest.raises(ValueError, match="uncut step"):   # charged steps longer than the grid's margin: refused
         cs.make_showers_fn(tb, cs.Config(n_cap=1024, m_cap=1 << 16, s_max=ng.GRID_MARGIN_MM), geometry=geo)(
+            jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
+    with pytest.raises(ValueError, match="material"):  # tables of the full column's materials for argon alone: refused
+        cs.make_showers_fn(cs.device_tables(host_tables, dtype), cs.Config(n_cap=1024, m_cap=1 << 16), geometry=geo)(
             jax.random.PRNGKey(1), e, v, d, cs.primary_keys(0, e, v, d))
     (ev,), _ = cs.split_events(out, 1)
     total = ev["de"].astype(np.float64).sum() + ev["escaped_mev"] + ev["nuclear_mev"] + ev["lost_mev"]

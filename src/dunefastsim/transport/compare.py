@@ -47,10 +47,10 @@ PRIMARY_MM = 50.0  # primary electron: first 5 cm of track
 SEG_EDGES = np.linspace(0.0, 10.0, 201)  # MeV/cm, fixed-length dE/dx histograms (overflow in the last bin)
 
 
-
 def _pad_dirs(d, pad):
     """Directions padded with pad unit vectors (0, 0, 1) for the batch's empty slots (their energy is 0 or ignored)."""
     return np.concatenate([d, np.tile([0.0, 0.0, 1.0], (pad, 1)).astype(d.dtype)]) if pad else d
+
 
 def fixed_length_dedx(tid, t, de, dx, length_mm, first_mm=None, track=None):
     """dE/dx (MeV/cm) of every full segment of length ``length_mm`` along each track.
@@ -332,7 +332,14 @@ def run(ref_path: str, config: dict, n_pairs: int = 2048, batch: int = 100, seed
         from dunefastsim.transport import cascade as cs
         from dunefastsim.transport import emphysics as em
 
-        host = b_tables if b_tables is not None else em.build_tables()
+        if b_tables is not None:
+            host = b_tables
+        elif b_geometry is not None:
+            from dunefastsim.transport import ndgeometry as ng
+
+            host = ng.tables(b_geometry)  # every material of the geometry, in its order
+        else:
+            host = em.build_tables()
         if b_geometry is not None:
             b_stats["tables_fingerprint"] = {h.material: em.tables_fingerprint(h) for h in host}
             b_stats["geometry_materials"] = list(b_geometry.material_names)

@@ -858,6 +858,11 @@ def showers(tb: Tables, cfg: Config, key, energy_mev, vertex_mm, direction, prim
     if geometry is not None and cfg.s_max > getattr(geometry, "uncut_mm", float("inf")):
         raise ValueError(f"s_max {cfg.s_max} mm is above the geometry's uncut step {geometry.uncut_mm} mm: charged "
                          "steps would end on its navigation grid's faces (ndgeometry.GRID_MARGIN_MM)")
+    if geometry is not None:
+        n_tab = int(tb.tcut.shape[0]) if _multi(tb) else 1
+        if n_tab != len(geometry.material_names):
+            raise ValueError(f"tables of {n_tab} material(s) for a geometry of {len(geometry.material_names)} "
+                             f"({', '.join(geometry.material_names)}): pass device_tables(ndgeometry.tables(geometry))")
     dt = tb.dlnt.dtype
     n, m = cfg.n_cap, cfg.m_cap
     e = jnp.atleast_1d(jnp.asarray(energy_mev, dt))

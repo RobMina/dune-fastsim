@@ -180,7 +180,8 @@ class Geometry:
     labels: tuple
     smax: float = SMAX_MM
     arrays: tuple = ()  # the ARRAYS names the column has, built as lattices
-    uncut_mm: float = float("inf")  # steps up to this long never end on a grid face (the grid's margin less 2 push)
+    uncut_mm: float = float("inf")  # steps up to this long never end on a grid face (the grid's margin less 1 mm,
+    # at least 2 push)
 
     @property
     def n_labels(self) -> int:
@@ -213,7 +214,7 @@ def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_
     """The columns of ``gdml_path`` as a Geometry: on the device (jax.numpy, traceable) or, device=False, on the host
     (NumPy, for checks). Every name in ``arrays`` must be in the column (a typo would fall back to the costlier flat
     navigation). The cell GDML is kept in ``cache_dir`` (default: none kept), named by a hash of the input's bytes,
-    the column, dunefastsim's version and hep-simkernels' GDML rewriter, and written atomically (a parallel job or a
+    the column, dunefastsim's version, hep-simkernels' GDML rewriter and this module's code, and written atomically (a parallel job or a
     crash never leaves a partial file under that name). grid_mm: see ``from_cell``."""
     import os
     import tempfile
@@ -225,7 +226,7 @@ def build(gdml_path, device: bool = True, arrays=ARRAYS, cache_dir=None, offset_
     gdml_path = Path(gdml_path)
     tag = hashlib.sha256()
     for part in (gdml_path.read_bytes(), COLUMN.encode(), dunefastsim.__version__.encode(),
-                 Path(hg.__file__).read_bytes()):
+                 Path(hg.__file__).read_bytes(), Path(__file__).read_bytes()):   # cell_gdml's code too
         tag.update(hashlib.sha256(part).digest())
     origin, pitch, shape = column_lattice(gdml_path, offset_mm=offset_mm)
     with tempfile.TemporaryDirectory(prefix="dunefastsim-cell-") as tmp:

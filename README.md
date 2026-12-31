@@ -30,6 +30,7 @@ Public material only: no collaboration-internal geometry, configuration or resul
 | `transport.parametric` (option A) | GFLASH parametric showers in liquid argon plus a leading track, a fluctuation ramp, a dE/dx spread and a photon conversion delay; differentiable, f32/f64; compared with Geant4 (below) |
 | `transport.compare` | option A or B against a Geant4 reference in the step format: deposited fraction, longitudinal and radial profiles, dE/dx, dE/dx over fixed lengths (3.72 mm pixel pitch, 10 mm), per energy bin |
 | `transport.emphysics` + `transport.cascade` (option B) | condensed-history electron/photon cascade in JAX: e± physics from [hep-simkernels](https://github.com/RobMina/hep-simkernels) (Moller/Bhabha, Seltzer-Berger up to 1 GeV and G4eBremsstrahlungRelModel with the LPM effect above (v0.0.20; Tsai bremsstrahlung above 1 GeV before), Mott-corrected transport cross section, Urban fluctuations; Geant4's option-0 G4UniversalFluctuation from v0.0.5), positron annihilation in flight (v0.0.8), Compton and conversion with Geant4 option 0's cross sections and final states (hepsimkernels.gammasec: G4KleinNishinaCompton, G4PairProductionRelModel with modified-Tsai directions, v0.0.19; option B's earlier Klein-Nishina and pair tables stay selectable), photoelectric effect, photonuclear absorption (v0.0.10) (Livermore EPICS2014, v0.0.6); mixed multiple scattering (soft Gaussian-like plus hard screened-Rutherford collisions with the Mott factor, v0.0.7) with lateral displacement, modified-Tsai emission angles; fixed-capacity particle and deposit buffers with overflow accounting; energy conserved per shower; many showers share one buffer (new primaries enter as lanes free up); extra `[transport]` |
+| `transport.ndgeometry` (option B in the module columns) | v0.0.23: the 35 module columns of DUNE's hall GDML v2026.03.06 as option B's geometry (every volume, arrays as lattices, the outer nest through a 200 mm grid); on the hall GDML the checks pass in float32 and float64: the no-geometry program bitwise unchanged, the 70 active boxes, locate against the flat column, the grid against box-by-box search, and energy conservation on 20 reference events; the Geant4 comparison in the columns is next |
 | `geometry` JAXTPC volumes from the GDML | done; on DUNE's hall GDML v2026.03.06 every Geant4 step in the active argon lands in exactly one generated drift volume |
 | `charge` (JAXTPC) | option B showers and Geant4 step files into JAXTPC's `DetectorSimulator` (host-side volume split, JAXTPC in float32); `charge.compare` runs both through charge and light, and optionally the pixel response (v0.0.11, forward only); `charge.device` splits option B's buffer into JAXTPC's volumes on the device, differentiably, so option B reaches JAXTPC's charge and light with no host step (v0.0.12) |
 | `light` (lumen 0.2 + lumen-tpc `dune_ndlar`) | `light.compat` runs lumen 0.2 on JAX 0.12 (v0.0.14); `light.steps` turns deposits into lumen scintillation steps on the ArCLight tiles, `light.compare` runs option B and Geant4 through lumen (v0.0.15, phase 6 forward); `light.gradcheck` checks lumen's derivatives in the optical and sensor parameters (v0.0.16); `--source jaxtpc` gives lumen JAXTPC's recombination-corrected photons per deposit, with gradients in recombination and field through to the light (v0.0.17; below) |
@@ -460,7 +461,8 @@ is cut at it and drawn again in the next material. Particles carry their volume'
 axis (`device_tables` of a list), and the photoelectric effect of elements other than argon is
 hepsimkernels.photoelectric's (Livermore, EPICS2017). Argon keeps the 0.22 MeV delta cut; every other material takes its
 reference electron production cut; the bremsstrahlung photon cut (0.1 MeV) is the same in every material. Deposits carry
-their volume (`vol`), and energy leaving the columns is `escaped_mev`.
+their volume (`vol`), and energy leaving the columns is `escaped_mev`; so is the energy of a particle that enters a
+volume without a material (a void daughter, read as no material), which ends there.
 
 Every volume of a column is kept, its 4000 pixel ASICs and 480 SiPM silicon pieces included. Their regular arrays (pixel
 planes on each anode, ASICs on each pixel plane, SiPM masks in each ArCLight, the two SiPMs in each mask:
@@ -468,9 +470,10 @@ planes on each anode, ASICs on each pixel plane, SiPM masks in each ArCLight, th
 one element of each array, not for all 4480. The volumes and labels are those of the column read flat; steps in an
 array's lattice box also stop at its cell faces. On the device the rest of the column, about 600 boxes, is searched
 through a uniform grid of 200 mm cells (hep-simkernels' `csg_jax.GridNestedNavigator`, `ndgeometry.GRID_MM`;
-`grid_mm=None` turns it off): a particle tests the boxes listed for its grid cell, not all of them, with the same labels. The lists reach 12 mm beyond each grid cell (`ndgeometry.GRID_MARGIN_MM`), so no step
-up to 11 mm (`Geometry.uncut_mm`; every charged step, `s_max` 10 mm) ends on a grid face; only longer photon free paths
-also stop there, and are drawn again (exponential). The cascade refuses an `s_max` above `uncut_mm`. The `[transport]`
+`grid_mm=None` turns it off): a particle tests the boxes listed for its grid cell, not all of them, with the same
+labels. The lists reach 12 mm beyond each grid cell (`ndgeometry.GRID_MARGIN_MM`), so no step up to 11 mm
+(`Geometry.uncut_mm`; every charged step, `s_max` 10 mm) ends on a grid face; only longer photon free paths also stop
+there, and are drawn again (exponential). The cascade refuses an `s_max` above `uncut_mm`. The `[transport]`
 extra pins hep-simkernels at `1516843`, its main with the grid's step reach (hep-simkernels #91), next_boundary's
 rule that a face within push of a point, along the face's normal, counts as reached (#94), and the box lattice's
 reach of at least push / 10 across a face (#95): a grazing particle no longer crawls along a volume or array face it
